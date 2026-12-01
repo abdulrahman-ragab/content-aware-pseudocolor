@@ -51,3 +51,114 @@ transparency rejection, LUT consistency, file round trips, and batch processing:
 ```powershell
 .\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py" -v
 ```
+
+## Dataset utilities
+
+### One-command local setup
+
+After cloning the repository, create an environment and install dependencies:
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+```
+
+Each colleague needs their own Kaggle credentials, configured outside the
+repository: use `KAGGLE_USERNAME` and `KAGGLE_KEY` environment variables or
+`kaggle.json` in the Kaggle configuration directory (normally
+`C:\Users\<username>\.kaggle` on Windows). The pinned Kaggle client also supports
+`KAGGLE_API_TOKEN`. Never share or commit credentials.
+
+Run from the repository root:
+
+```powershell
+.\.venv\Scripts\python.exe dataset_local_build.py
+```
+
+This calls the three reusable modules in order:
+
+1. `download_dataset()` downloads `nih-chest-xrays/data/3`, showing Kaggle's
+   download progress, or reuses the existing local ZIP without authentication.
+2. `extract_archive()` extracts or verifies cached files with byte-level progress.
+3. `build_dataset()` copies the disjoint cohorts with image-count progress.
+
+The resulting layout is:
+
+```text
+data/
+  dataset/nih_chest_xray/
+    data.zip
+    extracted/
+  my_dataset/
+    manifest.json
+    bounding_box_images/
+      images/
+      metadata/   # filtered Data_Entry_2017.csv, BBox_List_2017.csv, README.txt
+    one_per_patient/
+      images/
+      metadata/   # filtered Data_Entry_2017.csv, README.txt
+```
+
+For the inspected NIH release, expect 880 bounding-box images (984 annotation
+rows), 30,747 earliest non-box images, and zero image overlap: 31,627 unique images.
+The 58 patients without non-box images appear only in the bounding-box cohort.
+Patients can still occur in both folders; train/validation/test assignment must
+group by Patient ID across both.
+
+The selection is deterministic: exclude every box-annotated image, then select
+the lowest integer `Follow-up #` per patient, breaking ties by `Image Index`.
+The generated manifest records the selection rule and actual counts.
+Missing required files or malformed metadata fail explicitly.
+
+New downloads are pinned to dataset version 3. A pre-existing ZIP is assumed to
+come from that same release; it is checked for readable ZIP metadata and required
+CSVs, then its member CRCs are verified during extraction. Invalid cached archives
+are reported, not silently replaced. Failed downloads do not publish partial ZIPs;
+retrying a failed new download starts again.
+
+The entry point refuses an existing custom output before starting any expensive
+work; choose a different `--output-dir` to build again. It accepts `--archive`
+and `--extracted-dir` too. Archive and extracted files are retained, so allow
+roughly 105 GB free on a fresh machine for the ZIP, extraction, and selected
+copies, plus filesystem overhead. No large dataset is included in Git.
+
+### Running stages separately
+
+The modules expose callable functions without starting downloads or builds on
+import, and retain their individual command-line interfaces:
+
+```powershell
+.\.venv\Scripts\python.exe data\utils\dataset_download.py
+.\.venv\Scripts\python.exe data\utils\dataset_extract.py
+.\.venv\Scripts\python.exe data\utils\dataset_build.py
+```
+
+The downloaded archive is expected at
+`data/dataset/nih_chest_xray/data.zip`. Extract it with a byte-level progress bar:
+
+```powershell
+.\.venv\Scripts\python.exe data\utils\dataset_extract.py
+```
+
+By default, files are extracted to
+`data/dataset/nih_chest_xray/extracted`. Choose another archive or destination
+with `--archive` and `--output-dir`. Existing files are reused only after their
+size and ZIP CRC are verified, so rerunning safely resumes an interrupted
+extraction. New files are written through temporary files and atomically moved
+into place. Unsafe paths and ZIP symlinks are rejected.
+
+The full archive expands to approximately 45 GB, so ensure sufficient additional
+free disk space before extraction. `tqdm` provides the progress display.
+
+To prepare the project cohorts after extraction, run:
+
+```powershell
+.\.venv\Scripts\python.exe data\utils\dataset_build.py
+```
+
+The default output is `data/my_dataset/`, with `bounding_box_images/` and
+`one_per_patient/`, each containing `images/` and `metadata/`. Cohorts are
+disjoint by filename. The one-per-patient cohort selects the earliest
+non-bounding-box image (lowest `Follow-up #`, then filename); patients with no
+eligible image are recorded and omitted. Use `--source-dir` or `--output-dir`
+to select different paths. The builder refuses to overwrite an existing output.
