@@ -1,0 +1,421 @@
+\documentclass[11pt]{article}
+
+% ============================================================
+% Cover & Main Document Setup
+% ============================================================
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[margin=1in]{geometry}
+\usepackage{graphicx}
+\usepackage{tabularx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{amsmath,amssymb}
+\usepackage[round]{natbib}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{wrapfig}
+\usepackage{hyperref}
+\usepackage{float}
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=blue!50!black,
+    citecolor=blue!50!black,
+    urlcolor=blue!50!black
+}
+
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta, positioning}
+\usepackage{placeins}
+
+\newcommand{\todo}[1]{\textcolor{red}{\textbf{[TODO: #1]}}}
+
+
+\begin{document}
+
+% ============================================================
+% COVER PAGE
+% ============================================================
+\begin{titlepage}
+    \centering
+
+    \includegraphics[width=4.5cm]{images/asu_logo.png}\\[1cm]
+
+    {\Huge \textbf{Content-Aware Pseudo-Color Mapping for
+    Scientific/Medical Grayscale Images}}\\[1.5cm]
+
+    {\large \textbf{Advanced Digital Image and Video Processing
+    (CSE 681)}}\\[0.5cm]
+
+    {\large \textbf{Milestone 2}}\\[1cm]
+
+    {\small
+    \textbf{Project Repo:}
+    \href{https://github.com/abdulrahman-ragab/content-aware-pseudocolor}
+    {\texttt{GitHub Repository}}
+    }\\[1.5cm]
+
+    % Team:
+    \begin{tabularx}{0.8\textwidth}{|X|c|}
+        \hline
+        \textbf{Team Members} & \textbf{ID} \\ \hline
+        Marwan Hatem Hosny Mobarak & 2600308 \\ \hline
+        Kirolos Thabet Fouad Benjamin & 2600316 \\ \hline
+        Abdulrahman Mohamed Abdullah Ragab & 2600286 \\ \hline
+    \end{tabularx}
+
+    \vspace{1.5cm}
+
+    {\large \textbf{Submitted To:}}\\[0.3cm]
+
+    Dr. Hazem Abbass\\
+    Dr. Mahmoud Khalil
+
+    \vfill
+
+\end{titlepage}
+
+\newpage
+
+% ============================================================
+% TITLE & MAIN DOCUMENT
+% ============================================================
+
+\title{
+    \LARGE Project Proposal \& Literature Review \\[6pt]
+    \large Content-Aware Pseudo-Color Mapping for
+    Scientific/Medical Grayscale Images
+}
+
+\author{
+    Marwan Hatem Hosny Mobarak
+    \and
+    Kirolos Thabet Fouad Benjamin
+    \and
+    Abdulrahman Mohamed Abdullah Ragab
+}
+
+\date{
+    Milestone 2 --- 4 December 2026 \\[2pt]
+    CSE 681 --- Digital Image Processing
+}
+
+\maketitle
+
+% ============================================================
+% ABSTRACT
+% ============================================================
+
+\begin{abstract}
+This project investigates content-aware pseudo-color mapping for scientific and medical grayscale images, focusing on chest X-ray visualization. A fixed-LUT Viridis mapping was implemented as the baseline, while an initial saliency-guided approach was developed using a CNN-based disease classifier and Grad-CAM to generate spatial importance maps for content-aware colorization. 
+\end{abstract}
+
+\noindent
+\todo{First Version abstract: revise after completing the
+implementation and evaluation experiments to reflect the actual
+methods and findings.}
+
+
+\section{Recap}
+\label{sec:recap}
+The project investigates content-aware pseudo-color mapping for medical grayscale images, specifically chest X-rays from the NIH ChestX-ray14 dataset. Conventional fixed Look-Up Table (LUT) mapping, using the Viridis colormap, serves as the baseline, assigning colors according to grayscale intensity without considering image content. The proposed approach extends this process by using a CNN-based disease classification model and Grad-CAM to estimate spatially important image regions, which subsequently guide the pseudo-color mapping process. As established in Milestone 1, the dataset is organized using a patient-level selection and splitting strategy to reduce patient overlap between training, validation, and testing subsets. During the current milestone, the fixed-LUT baseline was applied to the prepared image subset, while an initial implementation of the saliency-guided approach was developed. The project aims to investigate whether incorporating image-dependent saliency can improve the visual emphasis of relevant structures while maintaining desirable perceptual characteristics.
+
+\section{Implementation Status}
+\label{sec:status}
+\todo{What is built and working right now. Be concrete: architecture as actually
+implemented (not as planned), training configuration, any deviation from the M1 plan
+and why.} \\
+\subsection{Dataset Preparation and Baseline}
+%% Maro
+\subsection{Saliency-Aware Mapping}
+
+\subsubsection{Dataset Preparation and Preprocessing}
+
+The saliency estimation stage was implemented using the NIH ChestX-ray14 dataset, which contains chest X-ray images annotated with 14 thoracic disease categories. The dataset was prepared through a dedicated pipeline responsible for downloading, extracting, verifying, and organizing the images and their corresponding annotations.
+
+To ensure reliable model evaluation and prevent data leakage, the dataset was divided into three disjoint subsets at the patient level: training, validation, and testing.
+
+The resulting dataset distribution is summarized in Table~\ref{tab:dataset_split}.
+
+\begin{table}[H]
+    \centering
+    \caption{Distribution of the NIH ChestX-ray14 dataset.}
+    \label{tab:dataset_split}
+    \begin{tabular}{|l|r|}
+        \hline
+        \textbf{Dataset Subset} & \textbf{Number of Images} \\
+        \hline
+        Training & 21,528 \\
+        Validation & 6,144 \\
+        Testing & 3,075 \\
+        \hline
+        \textbf{Total} & \textbf{30,747} \\
+        \hline
+    \end{tabular}
+\end{table}
+
+Each image is processed before being passed to the classification network. Since the selected ResNet50 architecture expects three-channel input images, the original grayscale X-ray images are replicated across three channels. Images are resized to $224 \times 224$ pixels and normalized using ImageNet normalization parameters to maintain compatibility with the pretrained network.
+
+\subsubsection{ResNet50-Based Disease Classification}
+
+A ResNet50 convolutional neural network was implemented using PyTorch and Torchvision. The network utilizes ImageNet-pretrained weights as an initialization, allowing it to benefit from previously learned visual features.
+
+The original classification layer was replaced with a fully connected layer containing 14 output neurons, corresponding to the 14 disease categories in the NIH ChestX-ray14 dataset.
+
+Unlike conventional single-class classification, chest X-ray disease classification is treated as a multi-label classification problem because an image may contain multiple diseases simultaneously.
+
+The model produces a set of 14 raw classification scores (logits), which are converted into independent prediction probabilities using the sigmoid activation function.
+
+The training process uses Binary Cross-Entropy with Logits Loss (\texttt{BCEWithLogitsLoss}), which is suitable for multi-label classification tasks.
+
+The classification pipeline consists of:
+
+\begin{enumerate}
+    \item Extracting hierarchical visual features through the ResNet50 convolutional layers.
+    \item Learning disease-related patterns from the annotated training images.
+    \item Producing 14 classification logits for each input image.
+    \item Converting the logits into independent disease probabilities.
+    \item Evaluating the model using the validation and testing datasets.
+\end{enumerate}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.65\linewidth]{images/resnet.jpeg}
+    \caption{ResNet50 architecture adapted for multi-label chest X-ray disease classification.}
+    \label{fig:resnet50_implementation}
+\end{figure}
+
+\subsubsection{Model Training and Evaluation}
+
+The ResNet50 classifier is trained using the prepared training subset, while the validation subset is used to monitor the model's performance during training.
+
+The trained model is saved as a checkpoint, allowing the classification and explainability stages to reuse the learned weights without repeating the training process.
+
+After training, the model is evaluated using previously unseen images from the testing subset. For each image, the network generates prediction probabilities for the 14 disease categories.
+
+This evaluation provides the classification results required by the subsequent explainability stage.
+
+\subsubsection{Grad-CAM-Based Explainability}
+
+After obtaining the trained classification model, Gradient-weighted Class Activation Mapping (Grad-CAM) is implemented to identify the image regions that contribute to individual disease predictions.
+
+The implementation uses the final convolutional block of ResNet50, specifically \texttt{layer4[-1]}, as the target layer for extracting feature maps.
+
+Grad-CAM combines the extracted feature maps with gradients calculated relative to a selected disease prediction.
+
+The implementation follows these steps:
+
+\begin{enumerate}
+    \item \textbf{Forward Propagation:} The input X-ray image is passed through the trained ResNet50 network to obtain the classification logits.
+    
+    \item \textbf{Feature Extraction:} Activation maps are captured from the final convolutional layer.
+    
+    \item \textbf{Gradient Computation:} Gradients of the selected disease score are calculated with respect to the extracted feature maps.
+    
+    \item \textbf{Importance Weighting:} Global average pooling is applied to the gradients to obtain the importance weight associated with each feature map.
+    
+    \item \textbf{Heatmap Generation:} The weighted feature maps are combined, and a ReLU activation is applied to retain positively contributing regions.
+    
+    \item \textbf{Heatmap Normalization:} The resulting activation map is normalized to represent relative spatial importance.
+\end{enumerate}
+
+The resulting Grad-CAM heatmap provides a visual explanation of the classifier's prediction for the selected disease category.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.65\linewidth]{images/gradcam_architecture.jpeg}
+    \caption{Implemented Grad-CAM procedure using the final convolutional layer of ResNet50.}
+    \label{fig:gradcam_implementation}
+\end{figure}
+
+\subsubsection{Saliency Map Generation and Visualization}
+
+The generated Grad-CAM heatmap initially has a lower spatial resolution than the original chest X-ray image because it is extracted from the network's final convolutional feature maps.
+
+To obtain a saliency map compatible with the original image dimensions, the heatmap is resized using interpolation and normalized to the range $[0,1]$.
+
+The resulting saliency map represents the spatial contribution of different image regions to the selected disease prediction.
+
+Higher saliency values correspond to regions with stronger positive contributions to the selected classification, whereas lower values indicate regions with weaker contributions.
+
+The implementation also provides visualization outputs that allow the original X-ray image and its corresponding Grad-CAM explanation to be examined together.
+
+For experimental verification, multiple test images are processed through the trained model and Grad-CAM implementation. The generated visualizations allow the original images, their ground-truth disease annotations, predicted classifications, and corresponding saliency maps to be examined side by side.
+
+This provides a qualitative assessment of the classification and explainability stages and helps identify cases where the predicted disease or highlighted regions do not adequately correspond to the expected findings.
+
+\begin{figure}[H]
+    \centering
+
+    \includegraphics[width=0.95\linewidth,height=0.22\textheight,
+    keepaspectratio]{images/comparison_01.png}
+
+    \vspace{0.15cm}
+
+    \includegraphics[width=0.95\linewidth,height=0.22\textheight,
+    keepaspectratio]{images/comparison_02.png}
+
+    \vspace{0.15cm}
+
+    \includegraphics[width=0.95\linewidth,height=0.22\textheight,
+    keepaspectratio]{images/comparison_03.png}
+
+    \caption{Qualitative Grad-CAM results for selected test images.
+    Each comparison illustrates the original chest X-ray with ground-truth
+    disease annotations, and corresponding saliency visualization.}
+    \label{fig:saliency_visualization}
+\end{figure}
+\subsection{Complete Implementation Workflow}
+
+The implemented saliency estimation pipeline can be summarized as follows:
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+    node distance=0.55cm,
+    process/.style={
+        rectangle,
+        rounded corners,
+        draw=black,
+        fill=blue!8,
+        text width=5.5cm,
+        minimum height=0.75cm,
+        align=center,
+        font=\small
+    },
+    arrow/.style={
+        ->,
+        thick,
+        >=stealth
+    }
+]
+
+\node (dataset) [process] {Prepared NIH ChestX-ray14 Dataset};
+\node (preprocessing) [process, below=of dataset]
+    {Image Preprocessing and Normalization};
+\node (model) [process, below=of preprocessing]
+    {ImageNet-Pretrained ResNet50};
+\node (training) [process, below=of model]
+    {Multi-Label Model Training};
+\node (checkpoint) [process, below=of training]
+    {Trained Model Checkpoint};
+\node (inference) [process, below=of checkpoint]
+    {Disease Classification and Prediction};
+\node (gradcam) [process, below=of inference]
+    {Grad-CAM Implementation};
+\node (features) [process, below=of gradcam]
+    {Feature Maps and Gradient Computation};
+\node (heatmap) [process, below=of features]
+    {Grad-CAM Heatmap Generation};
+\node (saliency) [process, below=of heatmap]
+    {Resizing and Normalization};
+\node (output) [process, below=of saliency, fill=green!15]
+    {Final Saliency Maps};
+
+\draw[arrow] (dataset) -- (preprocessing);
+\draw[arrow] (preprocessing) -- (model);
+\draw[arrow] (model) -- (training);
+\draw[arrow] (training) -- (checkpoint);
+\draw[arrow] (checkpoint) -- (inference);
+\draw[arrow] (inference) -- (gradcam);
+\draw[arrow] (gradcam) -- (features);
+\draw[arrow] (features) -- (heatmap);
+\draw[arrow] (heatmap) -- (saliency);
+\draw[arrow] (saliency) -- (output);
+
+\end{tikzpicture}
+\caption{Complete implementation workflow of the saliency estimation stage.}
+\label{fig:saliency_workflow}
+\end{figure}
+
+The final output of this stage is a set of normalized saliency maps associated with the input chest X-ray images. These maps provide the spatial information required by the subsequent content-aware pseudo-color mapping stage.
+
+\subsection{Evaluation Framework}
+An initial quantitative evaluation pipeline was developed to assess the intrinsic perceptual properties of the generated pseudo-color representations. The evaluation considers four criteria: perceptual uniformity, discriminability, luminance ordering, and color smoothness. Following the colormap assessment properties discussed by \cite{bujack2018colormaps}, perceptual uniformity evaluates the consistency of perceptual color differences across grayscale intensity levels, while discriminability measures the separation between neighboring intensity levels. Luminance ordering examines whether increasing grayscale intensity corresponds to increasing perceived brightness, and color smoothness evaluates the continuity of color transitions across intensity levels. The implementation uses the CIELAB color space and the CIE76 Delta-E formula to quantify perceptual color differences, following the approach adopted in medical-image colormap evaluation by \cite{qutbi2024colormaps}. Specifically, the color representation is summarized using intensity-conditioned color profiles, from which the corresponding metrics are calculated. Each image is evaluated independently, and the results are aggregated across the currently available subset of approximately 10 images using the mean and standard deviation to compare the fixed-LUT Viridis baseline with the proposed saliency-aware method. Per-image metric values and visualizations are also generated to examine variations in performance across the evaluated images.
+
+\subsection{Baseline Reproduction}
+\todo{Confirm the baseline is reproduced and working; report its numbers.}
+
+%% Maro
+
+\subsection{Your Method}
+\todo{Status of your extension/contribution: what runs end-to-end, what doesn't yet.}
+
+\paragraph{
+The current research implementation provides a framework for deep learning based medical image classification and explainability with NIH ChestX-ray14 dataset. The preparation of the dataset is complete which includes image pre-processing, creation of train, validation, and test splits at the patient level and the development and training of a multilabel classification model based on ResNet50 with 14 classes. Furthermore, an explainability model of Grad-CAM has been developed to provide saliency maps for prediction as well as ground truth, class specific activation regions and storing the numerical saliency information. However, the Content-Aware Pseudo-Color Mapping algorithm has not yet been implemented. The next steps in the process include implementing the algorithm such that grayscale intensity information and Grad-CAM saliency maps are combined and generating the content aware pseudo-colored medical images. After that, the comparative experiments will be performed to assess the proposed approach against conventional color mapping using image quality measures, classification performance, and ablation studies to study the effect of saliency on pseudo colors.}
+
+\section{Preliminary Results}
+\label{sec:results}
+\todo{At least one quantitative table or rate-distortion/accuracy curve comparing your
+method (even partially trained) to the baseline, plus 2--3 qualitative examples.}
+
+\begin{table}[h]
+\centering
+\caption{Preliminary quantitative comparison.}
+\label{tab:prelim}
+\begin{tabular}{@{}lccc@{}}
+\toprule
+\textbf{Method} & \textbf{Metric 1} & \textbf{Metric 2} & \textbf{Notes} \\
+\midrule
+Baseline        & \todo{val} & \todo{val} & \todo{} \\
+Ours (partial)  & \todo{val} & \todo{val} & \todo{} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[h]
+\centering
+% \includegraphics[width=0.8\linewidth]{figures/preliminary_result.png}
+\caption{\todo{Describe what this figure actually shows -- not what you expected it to
+show. If the qualitative result is weaker or different than hoped, say so and explain
+your current hypothesis.}}
+\label{fig:prelim}
+\end{figure}
+
+\section{Challenges \& Deviations from the M1 Plan}
+\label{sec:challenges}
+The challenges were encountered during the implementation phase. First, although the dataset preparation and baseline pipeline were established, the current preliminary comparison is based on a limited subset of approximately 10 images, rather than the complete selected evaluation dataset. This was adopted to enable initial integration and verification of the proposed mapping approach before conducting larger-scale experiments. \\
+
+Second, the initial CNN-based classifier and Grad-CAM pipeline have been implemented, but the classifier performance and the quality of the generated saliency maps still require improvement. Since the proposed mapping depends directly on the extracted saliency information, inaccurate or weak localization may affect the effectiveness of the resulting color representation. Consequently, further classifier refinement and saliency extraction adjustments are necessary before conducting a reliable final comparison. \\
+
+Third, the evaluation framework is being implemented progressively. The intrinsic color-mapping evaluation is currently being prepared using the available paired outputs, while ROI localization evaluation against the NIH bounding-box annotations remains to be completed. These limitations have resulted in a shift toward an incremental validation approach, in which the baseline, proposed mapping, and evaluation pipeline are first tested on a manageable subset before expanding the experiments to the complete evaluation set.
+
+\section{Updated Work Breakdown \& MVP Status}
+\label{sec:workbreakdown}
+The minimum viable deliverable defined in Milestone 1 has been partially achieved. Dataset preparation and the fixed-LUT Viridis baseline have been implemented, and an initial version of the saliency-guided content-aware mapping pipeline has been developed and executed on a limited subset of images. Initial comparative outputs are available, and the intrinsic evaluation pipeline is being established. However, the proposed method still requires improvements in classifier performance and saliency extraction, while the complete quantitative evaluation, particularly ROI localization against ground-truth bounding-box annotations, remains incomplete. The revised plan is to refine the proposed mapping, complete the evaluation framework, and validate both approaches on a larger and consistently selected subset before the final milestone.
+
+\begin{table}[h]
+\centering
+\caption{Updated milestone task allocation.}
+\label{tab:tasks}
+\begin{tabular}{@{}p{0.12\linewidth}p{0.26\linewidth}p{0.26\linewidth}p{0.26\linewidth}@{}}
+\toprule
+\textbf{Milestone} & \textbf{Student A} & \textbf{Student B} & \textbf{Student C} \\
+\midrule
+M2 (Wk 6) &
+Dataset selection/splitting, preprocessing, Viridis baseline implementation. &
+
+First version of saliency-aware mapping using CNN and Grad-CAM. &
+
+Initial intrinsic evaluation implementation and preliminary comparison. \\
+
+M3 (Wk 9) &
+Full fixed-LUT baseline gallery and full pipeline. &
+
+Improve classifier, Grad-CAM, and mapping algorithm; finalize outputs.&
+
+Complete intrinsic metrics and ROI evaluation; downstream-task evaluation, result analysis, and human-centered evaluation if feasible. \\
+
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Next Steps}
+\label{sec:next}
+During Weeks 7–9, the project will focus on completing and validating the minimum viable deliverable. The dataset and fixed-LUT baseline will first be verified to ensure consistent evaluation across the selected images. In parallel, the CNN classifier and Grad-CAM saliency extraction pipeline will be refined to improve the reliability of the proposed content-aware mapping. The intrinsic evaluation framework will be completed and applied to the available paired outputs, followed by ROI localization evaluation using the NIH ChestX-ray14 bounding-box annotations. Once the mapping and evaluation pipelines are sufficiently stable, the team will proceed with the downstream image-classification experiment using grayscale, fixed-LUT, and content-aware representations. A human-centered evaluation will also be considered if sufficient time and participant availability permit. The final week will focus on quantitative comparison, qualitative analysis, documenting limitations, and preparing the final project deliverables.
+
+\bibliographystyle{unsrtnat}
+%%\bibliography{references}
+
+\end{document}
