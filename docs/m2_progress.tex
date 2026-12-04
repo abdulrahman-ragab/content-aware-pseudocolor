@@ -1,147 +1,57 @@
 \documentclass[11pt]{article}
 
 % ============================================================
-% Cover & Main Document Setup
+% Milestone 2 -- Progress Report Template
+% DIP Team Project
 % ============================================================
-\usepackage[utf8]{inputenc}
-\usepackage[T1]{fontenc}
 \usepackage[margin=1in]{geometry}
-\usepackage{graphicx}
-\usepackage{tabularx}
-\usepackage{booktabs}
-\usepackage{array}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
 \usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
 \usepackage[round]{natbib}
+\usepackage{hyperref}
+\hypersetup{colorlinks=true, linkcolor=blue!50!black, citecolor=blue!50!black, urlcolor=blue!50!black}
 \usepackage{enumitem}
 \usepackage{xcolor}
-\usepackage{wrapfig}
-\usepackage{hyperref}
-\usepackage{float}
-
-\hypersetup{
-    colorlinks=true,
-    linkcolor=blue!50!black,
-    citecolor=blue!50!black,
-    urlcolor=blue!50!black
-}
-
-\usepackage{tikz}
-\usetikzlibrary{arrows.meta, positioning}
-\usepackage{placeins}
+\usepackage{caption}
 
 \newcommand{\todo}[1]{\textcolor{red}{\textbf{[TODO: #1]}}}
 
+\title{\LARGE Progress Report \\[4pt]
+\large \todo{Project Title}}
+\author{
+  \todo{Student A Full Name} \and
+  \todo{Student B Full Name} \and
+  \todo{Student C Full Name}
+}
+\date{Milestone 2 --- \todo{Date} \\{} [COURSE CODE] --- Digital Image Processing}
 
 \begin{document}
-
-% ============================================================
-% COVER PAGE
-% ============================================================
-\begin{titlepage}
-    \centering
-
-    \includegraphics[width=4.5cm]{images/asu_logo.png}\\[1cm]
-
-    {\Huge \textbf{Content-Aware Pseudo-Color Mapping for
-    Scientific/Medical Grayscale Images}}\\[1.5cm]
-
-    {\large \textbf{Advanced Digital Image and Video Processing
-    (CSE 681)}}\\[0.5cm]
-
-    {\large \textbf{Milestone 2}}\\[1cm]
-
-    {\small
-    \textbf{Project Repo:}
-    \href{https://github.com/abdulrahman-ragab/content-aware-pseudocolor}
-    {\texttt{GitHub Repository}}
-    }\\[1.5cm]
-
-    % Team:
-    \begin{tabularx}{0.8\textwidth}{|X|c|}
-        \hline
-        \textbf{Team Members} & \textbf{ID} \\ \hline
-        Marwan Hatem Hosny Mobarak & 2600308 \\ \hline
-        Kirolos Thabet Fouad Benjamin & 2600316 \\ \hline
-        Abdulrahman Mohamed Abdullah Ragab & 2600286 \\ \hline
-    \end{tabularx}
-
-    \vspace{1.5cm}
-
-    {\large \textbf{Submitted To:}}\\[0.3cm]
-
-    Dr. Hazem Abbass\\
-    Dr. Mahmoud Khalil
-
-    \vfill
-
-\end{titlepage}
-
-\newpage
-
-% ============================================================
-% TITLE & MAIN DOCUMENT
-% ============================================================
-
-\title{
-    \LARGE Project Proposal \& Literature Review \\[6pt]
-    \large Content-Aware Pseudo-Color Mapping for
-    Scientific/Medical Grayscale Images
-}
-
-\author{
-    Marwan Hatem Hosny Mobarak
-    \and
-    Kirolos Thabet Fouad Benjamin
-    \and
-    Abdulrahman Mohamed Abdullah Ragab
-}
-
-\date{
-    Milestone 2 --- 4 December 2026 \\[2pt]
-    CSE 681 --- Digital Image Processing
-}
-
 \maketitle
 
-% ============================================================
-% ABSTRACT
-% ============================================================
-
 \begin{abstract}
-This project investigates content-aware pseudo-color mapping for scientific and medical grayscale images, focusing on chest X-ray visualization. A fixed-LUT Viridis mapping was implemented as the baseline, while an initial saliency-guided approach was developed using a CNN-based disease classifier and Grad-CAM to generate spatial importance maps for content-aware colorization. 
+\todo{3--5 sentences: recap the problem, state what is implemented and working now,
+and headline your single most important preliminary result.}
 \end{abstract}
-
-\noindent
-\todo{First Version abstract: revise after completing the
-implementation and evaluation experiments to reflect the actual
-methods and findings.}
-
 
 \section{Recap}
 \label{sec:recap}
-The project investigates content-aware pseudo-color mapping for medical grayscale images, specifically chest X-rays from the NIH ChestX-ray14 dataset. Conventional fixed Look-Up Table (LUT) mapping, using the Viridis colormap, serves as the baseline, assigning colors according to grayscale intensity without considering image content. The proposed approach extends this process by using a CNN-based disease classification model and Grad-CAM to estimate spatially important image regions, which subsequently guide the pseudo-color mapping process. As established in Milestone 1, the dataset is organized using a patient-level selection and splitting strategy to reduce patient overlap between training, validation, and testing subsets. During the current milestone, the fixed-LUT baseline was applied to the prepared image subset, while an initial implementation of the saliency-guided approach was developed. The project aims to investigate whether incorporating image-dependent saliency can improve the visual emphasis of relevant structures while maintaining desirable perceptual characteristics.
+\todo{1 paragraph: problem, baseline, dataset -- carried over from M1, updated if scope
+changed.}
 
 \section{Implementation Status}
 \label{sec:status}
 \todo{What is built and working right now. Be concrete: architecture as actually
 implemented (not as planned), training configuration, any deviation from the M1 plan
-and why.} \\
-\subsection{Dataset Preparation and Baseline}
-%% Maro
-\subsection{Saliency-Aware Mapping}
-%% Kiro
-\subsection{Evaluation Framework}
-An initial quantitative evaluation pipeline was developed to assess the intrinsic perceptual properties of the generated pseudo-color representations. The evaluation considers four criteria: perceptual uniformity, discriminability, luminance ordering, and color smoothness. Following the colormap assessment properties discussed by \cite{bujack2018colormaps}, perceptual uniformity evaluates the consistency of perceptual color differences across grayscale intensity levels, while discriminability measures the separation between neighboring intensity levels. Luminance ordering examines whether increasing grayscale intensity corresponds to increasing perceived brightness, and color smoothness evaluates the continuity of color transitions across intensity levels. The implementation uses the CIELAB color space and the CIE76 Delta-E formula to quantify perceptual color differences, following the approach adopted in medical-image colormap evaluation by \cite{qutbi2024colormaps}. Specifically, the color representation is summarized using intensity-conditioned color profiles, from which the corresponding metrics are calculated. Each image is evaluated independently, and the results are aggregated across the currently available subset of approximately 10 images using the mean and standard deviation to compare the fixed-LUT Viridis baseline with the proposed saliency-aware method. Per-image metric values and visualizations are also generated to examine variations in performance across the evaluated images.
+and why.}
 
 \subsection{Baseline Reproduction}
 \todo{Confirm the baseline is reproduced and working; report its numbers.}
 
-%% Maro
-
 \subsection{Your Method}
 \todo{Status of your extension/contribution: what runs end-to-end, what doesn't yet.}
-
-%% Kiro
 
 \section{Preliminary Results}
 \label{sec:results}
@@ -173,15 +83,14 @@ your current hypothesis.}}
 
 \section{Challenges \& Deviations from the M1 Plan}
 \label{sec:challenges}
-The challenges were encountered during the implementation phase. First, although the dataset preparation and baseline pipeline were established, the current preliminary comparison is based on a limited subset of approximately 10 images, rather than the complete selected evaluation dataset. This was adopted to enable initial integration and verification of the proposed mapping approach before conducting larger-scale experiments. \\
-
-Second, the initial CNN-based classifier and Grad-CAM pipeline have been implemented, but the classifier performance and the quality of the generated saliency maps still require improvement. Since the proposed mapping depends directly on the extracted saliency information, inaccurate or weak localization may affect the effectiveness of the resulting color representation. Consequently, further classifier refinement and saliency extraction adjustments are necessary before conducting a reliable final comparison. \\
-
-Third, the evaluation framework is being implemented progressively. The intrinsic color-mapping evaluation is currently being prepared using the available paired outputs, while ROI localization evaluation against the NIH bounding-box annotations remains to be completed. These limitations have resulted in a shift toward an incremental validation approach, in which the baseline, proposed mapping, and evaluation pipeline are first tested on a manageable subset before expanding the experiments to the complete evaluation set.
+\todo{Be specific and honest. What did not work as planned? What did you change and
+why? This section is graded on candor and problem-solving, not on everything having
+gone smoothly.}
 
 \section{Updated Work Breakdown \& MVP Status}
 \label{sec:workbreakdown}
-The minimum viable deliverable defined in Milestone 1 has been partially achieved. Dataset preparation and the fixed-LUT Viridis baseline have been implemented, and an initial version of the saliency-guided content-aware mapping pipeline has been developed and executed on a limited subset of images. Initial comparative outputs are available, and the intrinsic evaluation pipeline is being established. However, the proposed method still requires improvements in classifier performance and saliency extraction, while the complete quantitative evaluation, particularly ROI localization against ground-truth bounding-box annotations, remains incomplete. The revised plan is to refine the proposed mapping, complete the evaluation framework, and validate both approaches on a larger and consistently selected subset before the final milestone.
+\todo{State explicitly whether the M1 minimum-viable deliverable has been reached. If
+not, what is the revised plan to reach it before M3?}
 
 \begin{table}[h]
 \centering
@@ -191,27 +100,15 @@ The minimum viable deliverable defined in Milestone 1 has been partially achieve
 \toprule
 \textbf{Milestone} & \textbf{Student A} & \textbf{Student B} & \textbf{Student C} \\
 \midrule
-M2 (Wk 6) &
-Dataset selection/splitting, preprocessing, Viridis baseline implementation. &
-
-First version of saliency-aware mapping using CNN and Grad-CAM. &
-
-Initial intrinsic evaluation implementation and preliminary comparison. \\
-
-M3 (Wk 9) &
-Full fixed-LUT baseline gallery and full pipeline. &
-
-Improve classifier, Grad-CAM, and mapping algorithm; finalize outputs.&
-
-Complete intrinsic metrics and ROI evaluation; downstream-task evaluation, result analysis, and human-centered evaluation if feasible. \\
-
+M2 (Wk 6) -- completed & \todo{what was done} & \todo{what was done} & \todo{what was done} \\
+M3 (Wk 9) -- planned   & \todo{task} & \todo{task} & \todo{task} \\
 \bottomrule
 \end{tabular}
 \end{table}
 
 \section{Next Steps}
 \label{sec:next}
-During Weeks 7–9, the project will focus on completing and validating the minimum viable deliverable. The dataset and fixed-LUT baseline will first be verified to ensure consistent evaluation across the selected images. In parallel, the CNN classifier and Grad-CAM saliency extraction pipeline will be refined to improve the reliability of the proposed content-aware mapping. The intrinsic evaluation framework will be completed and applied to the available paired outputs, followed by ROI localization evaluation using the NIH ChestX-ray14 bounding-box annotations. Once the mapping and evaluation pipelines are sufficiently stable, the team will proceed with the downstream image-classification experiment using grayscale, fixed-LUT, and content-aware representations. A human-centered evaluation will also be considered if sufficient time and participant availability permit. The final week will focus on quantitative comparison, qualitative analysis, documenting limitations, and preparing the final project deliverables.
+\todo{Concrete plan for Weeks 7--9.}
 
 \bibliographystyle{unsrtnat}
 \bibliography{references}
