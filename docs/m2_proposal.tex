@@ -334,44 +334,102 @@ The final output of this stage is a set of normalized saliency maps associated w
 \subsection{Evaluation Framework}
 An initial quantitative evaluation pipeline was developed to assess the intrinsic perceptual properties of the generated pseudo-color representations. The evaluation considers four criteria: perceptual uniformity, discriminability, luminance ordering, and color smoothness. Following the colormap assessment properties discussed by \cite{bujack2018colormaps}, perceptual uniformity evaluates the consistency of perceptual color differences across grayscale intensity levels, while discriminability measures the separation between neighboring intensity levels. Luminance ordering examines whether increasing grayscale intensity corresponds to increasing perceived brightness, and color smoothness evaluates the continuity of color transitions across intensity levels. The implementation uses the CIELAB color space and the CIE76 Delta-E formula to quantify perceptual color differences, following the approach adopted in medical-image colormap evaluation by \cite{qutbi2024colormaps}. Specifically, the color representation is summarized using intensity-conditioned color profiles, from which the corresponding metrics are calculated. Each image is evaluated independently, and the results are aggregated across the currently available subset of approximately 10 images using the mean and standard deviation to compare the fixed-LUT Viridis baseline with the proposed saliency-aware method. Per-image metric values and visualizations are also generated to examine variations in performance across the evaluated images.
 
-\subsection{Baseline Reproduction}
+\section{Baseline Reproduction}
 \todo{Confirm the baseline is reproduced and working; report its numbers.}
 
 %% Maro
 
-\subsection{Your Method}
-\todo{Status of your extension/contribution: what runs end-to-end, what doesn't yet.}
+\section{Your Method}
 
-\paragraph{
-The current research implementation provides a framework for deep learning based medical image classification and explainability with NIH ChestX-ray14 dataset. The preparation of the dataset is complete which includes image pre-processing, creation of train, validation, and test splits at the patient level and the development and training of a multilabel classification model based on ResNet50 with 14 classes. Furthermore, an explainability model of Grad-CAM has been developed to provide saliency maps for prediction as well as ground truth, class specific activation regions and storing the numerical saliency information. However, the Content-Aware Pseudo-Color Mapping algorithm has not yet been implemented. The next steps in the process include implementing the algorithm such that grayscale intensity information and Grad-CAM saliency maps are combined and generating the content aware pseudo-colored medical images. After that, the comparative experiments will be performed to assess the proposed approach against conventional color mapping using image quality measures, classification performance, and ablation studies to study the effect of saliency on pseudo colors.}
+The current research implementation provides a framework for deep learning based medical image classification and explainability with NIH ChestX-ray14 dataset. The preparation of the dataset is complete which includes image pre-processing, creation of train, validation, and test splits at the patient level and the development and training of a multilabel classification model based on ResNet50 with 14 classes. Furthermore, an explainability model of Grad-CAM has been developed to provide saliency maps for prediction as well as ground truth, class specific activation regions and storing the numerical saliency information. However, the Content-Aware Pseudo-Color Mapping algorithm has not yet been implemented. The next steps in the process include implementing the algorithm such that grayscale intensity information and Grad-CAM saliency maps are combined and generating the content aware pseudo-colored medical images. After that, the comparative experiments will be performed to assess the proposed approach against conventional color mapping using image quality measures, classification performance, and ablation studies to study the effect of saliency on pseudo colors.
+
 
 \section{Preliminary Results}
 \label{sec:results}
-\todo{At least one quantitative table or rate-distortion/accuracy curve comparing your
-method (even partially trained) to the baseline, plus 2--3 qualitative examples.}
 
-\begin{table}[h]
-\centering
-\caption{Preliminary quantitative comparison.}
-\label{tab:prelim}
-\begin{tabular}{@{}lccc@{}}
-\toprule
-\textbf{Method} & \textbf{Metric 1} & \textbf{Metric 2} & \textbf{Notes} \\
-\midrule
-Baseline        & \todo{val} & \todo{val} & \todo{} \\
-Ours (partial)  & \todo{val} & \todo{val} & \todo{} \\
-\bottomrule
-\end{tabular}
+A preliminary visual and quantitative evaluation was conducted using five
+available chest X-ray test cases. For each case, three representations were
+considered: the original grayscale image, a fixed-LUT Viridis representation,
+and an initial Grad-CAM-based Saliency-Aware Mapping (SAM) prototype, as
+illustrated in Fig.~\ref{fig:visual_comparison}. The Viridis representation
+was generated by applying the Viridis lookup table to the grayscale intensity
+values, while the SAM prototype uses classification-derived saliency
+information to introduce spatially adaptive highlighting.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[
+        height=0.78\textheight,
+        keepaspectratio
+    ]{images/five_case_visual_comparison.png}
+    \caption{Visual comparison of the original grayscale chest X-ray images,
+    fixed-LUT Viridis representations, and the Grad-CAM-based
+    Saliency-Aware Mapping (SAM) prototype across five test cases.}
+    \label{fig:visual_comparison}
+\end{figure}
+
+\FloatBarrier
+
+An initial intrinsic evaluation was performed using the CIELAB color space
+and 32 grayscale-intensity bins. Adjacent-bin perceptual color differences
+were calculated using the CIE76 Delta-E formula. The metrics were computed
+independently for each image and summarized across the five test cases using
+the mean and standard deviation. The quantitative comparison is presented
+in Table~\ref{tab:prelim} and visualized in Fig.~\ref{fig:intrinsic_metrics}.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.95\textwidth]{images/intrinsic_metrics_sam_label.png}
+    \caption{Preliminary intrinsic metric comparison between the fixed-LUT
+    Viridis baseline and the Grad-CAM-based SAM prototype. Error bars
+    represent one standard deviation across five test cases.}
+    \label{fig:intrinsic_metrics}
+\end{figure}
+
+\begin{table}[H]
+    \centering
+    \caption{Preliminary intrinsic metric comparison between the fixed-LUT
+    Viridis baseline and the Grad-CAM-based SAM prototype. Results are
+    reported as mean $\pm$ standard deviation across five test cases.}
+    \label{tab:prelim}
+    \small
+    \begin{tabular}{@{}lcc@{}}
+        \toprule
+        \textbf{Metric} &
+        \textbf{Viridis LUT} &
+        \textbf{Grad-CAM-based SAM} \\
+        \midrule
+        Uniformity CV 
+        & $\mathbf{0.200 \pm 0.023}$
+        & $1.109 \pm 0.638$ \\
+
+        Mean adjacent-bin $\Delta E$ 
+        & $\mathbf{6.930 \pm 0.037}$
+        & $4.795 \pm 1.371$ \\
+
+        Luminance Spearman 
+        & $\mathbf{1.000 \pm 0.000}$
+        & $0.939 \pm 0.028$ \\
+
+        Luminance violations (\%) 
+        & $\mathbf{0.000 \pm 0.000}$
+        & $10.323 \pm 4.206$ \\
+
+        Second-difference smoothness 
+        & $\mathbf{1.229 \pm 0.137}$
+        & $3.251 \pm 1.890$ \\
+        \bottomrule
+    \end{tabular}
 \end{table}
 
-\begin{figure}[h]
-\centering
-% \includegraphics[width=0.8\linewidth]{figures/preliminary_result.png}
-\caption{\todo{Describe what this figure actually shows -- not what you expected it to
-show. If the qualitative result is weaker or different than hoped, say so and explain
-your current hypothesis.}}
-\label{fig:prelim}
-\end{figure}
+\FloatBarrier
+
+The Viridis baseline achieved a lower uniformity coefficient of variation (0.200 $\pm$ 0.023) compared with the SAM prototype (1.109 $\pm$ 0.638), indicating more consistent perceptual color changes across grayscale intensity levels under the selected profile-based measure. The mean adjacent-bin Delta-E was also higher for Viridis (6.930 $\pm$ 0.037) than for SAM (4.795 $\pm$ 1.371), indicating greater average color separation between neighboring intensity bins. \\
+
+Regarding luminance ordering, Viridis achieved a pixel-level Spearman correlation of 1.000 $\pm$ 0.000, while SAM achieved 0.939 $\pm$ 0.028. The percentage of luminance-order violations was 0\% for Viridis and 10.323\% $\pm$ 4.206\% for SAM. Similarly, the second-difference smoothness measure was lower for Viridis (1.229 $\pm$ 0.137) than for SAM (3.251 $\pm$ 1.890), indicating smoother intensity-conditioned color transitions for the fixed-LUT approach. \\
+
+These preliminary findings illustrate a trade-off between consistent global color behavior and spatially adaptive highlighting. The fixed Viridis LUT demonstrates more consistent intrinsic color properties, whereas the initial SAM prototype introduces spatially localized emphasis guided by the CNN classifier. Therefore, the two representations serve different objectives, and the intrinsic metrics alone do not establish the overall superiority of either method. Further refinement of the saliency-aware mapping, evaluation using the original image files, and ROI localization against the available bounding-box annotations are required to assess whether the proposed method improves the visibility of clinically relevant regions.
+
 
 \section{Challenges \& Deviations from the M1 Plan}
 \label{sec:challenges}
