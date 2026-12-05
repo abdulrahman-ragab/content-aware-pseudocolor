@@ -1,0 +1,6 @@
+case,image,ground_truth,predicted_class,predicted_probability,correct_top_prediction,comparison_file
+1,00000012_000.png,Effusion|Mass,Effusion,0.9698709845542908,True,comparison_01.png
+2,00000025_000.png,Effusion,Effusion,0.9983318448066711,True,comparison_02.png
+3,00000056_000.png,Nodule|Pneumonia,Nodule,0.9319879412651062,True,comparison_03.png
+4,00000084_000.png,Effusion,Effusion,0.9773548245429993,True,comparison_04.png
+5,00000099_000.png,Atelectasis|Effusion,Effusion,0.9999560117721558,True,comparison_05.png

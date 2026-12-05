@@ -1,0 +1,16 @@
+,train,validation,test,total
+Atelectasis,1178,337,168,1683
+Cardiomegaly,510,146,73,729
+Effusion,886,253,127,1266
+Infiltration,2514,719,359,3592
+Mass,883,252,126,1261
+Nodule,1142,326,163,1631
+Pneumonia,113,32,16,161
+Pneumothorax,189,54,27,270
+Consolidation,295,84,42,421
+Edema,56,16,8,80
+Emphysema,185,53,27,265
+Fibrosis,396,113,57,566
+Pleural_Thickening,525,150,75,750
+Hernia,58,17,8,83
+No Finding,14855,4245,2123,21223
