@@ -8,6 +8,8 @@ import matplotlib.pyplot as plt
 
 from PIL import Image
 
+from core import GradCAM, load_checkpoint_model
+
 from dataset import (
     NIHChestXrayDataset,
     DISEASE_CLASSES,
@@ -16,7 +18,6 @@ from dataset import (
 )
 
 from cnn_model import (
-    build_model,
     DEVICE,
     BEST_MODEL_PATH,
 )
@@ -44,162 +45,17 @@ HEATMAP_CMAP = "jet"
 
 
 # ============================================================
-# Grad-CAM Implementation
-# ============================================================
-
-class GradCAM:
-    """
-    Grad-CAM implementation for a classification model.
-
-    Extracts feature maps and gradients from a target layer
-    to generate class-specific activation maps.
-    """
-
-    def __init__(self, model, target_layer):
-
-        self.model = model
-        self.target_layer = target_layer
-
-        self.activations = None
-        self.gradients = None
-
-        self.hook = target_layer.register_forward_hook(
-            self._forward_hook
-        )
-
-    def _forward_hook(self, module, inputs, output):
-
-        self.activations = output
-
-        if not output.requires_grad:
-            raise RuntimeError(
-                "Feature maps do not require gradients. "
-                "Use torch.enable_grad() during forward propagation."
-            )
-
-        output.register_hook(self._gradient_hook)
-
-    def _gradient_hook(self, gradient):
-
-        self.gradients = gradient
-
-    @staticmethod
-    def normalize(cam):
-
-        cam_min = torch.min(cam)
-        cam_max = torch.max(cam)
-
-        denominator = cam_max - cam_min
-
-        if denominator.item() < 1e-8:
-            return torch.zeros_like(cam)
-
-        return (cam - cam_min) / denominator
-
-    def generate(self, input_tensor, class_index):
-        """
-        Generate a class-specific Grad-CAM map.
-
-        Args:
-            input_tensor: Image tensor [1, 3, H, W].
-            class_index: Target disease class index.
-
-        Returns:
-            Normalized saliency map and model logits.
-        """
-
-        self.model.zero_grad(set_to_none=True)
-
-        self.activations = None
-        self.gradients = None
-
-        with torch.enable_grad():
-
-            # Forward pass.
-            logits = self.model(input_tensor)
-
-            # Select target class score.
-            target_score = logits[:, class_index].sum()
-
-            # Backpropagate to calculate feature-map gradients.
-            target_score.backward()
-
-        if self.activations is None:
-            raise RuntimeError(
-                "Failed to capture feature maps."
-            )
-
-        if self.gradients is None:
-            raise RuntimeError(
-                "Failed to capture gradients."
-            )
-
-        activations = self.activations.detach()
-        gradients = self.gradients.detach()
-
-        # Global average pooling of gradients.
-        weights = torch.mean(
-            gradients,
-            dim=(2, 3),
-            keepdim=True
-        )
-
-        # Weighted combination of feature maps.
-        cam = torch.sum(
-            weights * activations,
-            dim=1,
-            keepdim=True
-        )
-
-        # Keep positive contributions.
-        cam = F.relu(cam)
-
-        # Resize to model input dimensions.
-        cam = F.interpolate(
-            cam,
-            size=input_tensor.shape[2:],
-            mode="bilinear",
-            align_corners=False
-        )
-
-        cam = cam.squeeze(0).squeeze(0)
-
-        cam = self.normalize(cam)
-
-        return cam.cpu().numpy(), logits.detach()
-
-    def remove_hooks(self):
-        self.hook.remove()
-
-
-# ============================================================
 # Model Loading
 # ============================================================
 
 def load_trained_model():
 
-    if not CHECKPOINT_PATH.exists():
-        raise FileNotFoundError(
-            f"Checkpoint not found: {CHECKPOINT_PATH}\n"
-            "Please train the CNN model first."
-        )
-
     print("Loading trained ResNet50...")
 
-    model = build_model(pretrained=False)
-
-    checkpoint = torch.load(
+    model, checkpoint = load_checkpoint_model(
         CHECKPOINT_PATH,
-        map_location=DEVICE,
-        weights_only=False,
+        DEVICE,
     )
-
-    model.load_state_dict(
-        checkpoint["model_state_dict"]
-    )
-
-    model = model.to(DEVICE)
-    model.eval()
 
     print(
         "Loaded checkpoint from epoch:",

@@ -5,7 +5,8 @@ import pandas as pd
 import torch
 from PIL import Image
 from torch.utils.data import Dataset
-from torchvision import transforms
+
+from core import CLASS_TO_IDX, DISEASE_CLASSES, NUM_CLASSES, get_transforms
 
 
 # --------------------------------------------------
@@ -21,52 +22,6 @@ IMAGE_DIR = (
 )
 
 SPLIT_DIR = Path(__file__).resolve().parent / "splits"
-
-
-# --------------------------------------------------
-# Disease categories
-# --------------------------------------------------
-
-DISEASE_CLASSES = [
-    "Atelectasis",
-    "Cardiomegaly",
-    "Effusion",
-    "Infiltration",
-    "Mass",
-    "Nodule",
-    "Pneumonia",
-    "Pneumothorax",
-    "Consolidation",
-    "Edema",
-    "Emphysema",
-    "Fibrosis",
-    "Pleural_Thickening",
-    "Hernia",
-]
-
-NUM_CLASSES = len(DISEASE_CLASSES)
-
-CLASS_TO_IDX = {
-    disease: index
-    for index, disease in enumerate(DISEASE_CLASSES)
-}
-
-
-# --------------------------------------------------
-# Image transformations
-# --------------------------------------------------
-
-def get_transforms():
-
-    return transforms.Compose([
-        transforms.Resize((224, 224)),
-        transforms.Grayscale(num_output_channels=3),
-        transforms.ToTensor(),
-        transforms.Normalize(
-            mean=[0.485, 0.456, 0.406],
-            std=[0.229, 0.224, 0.225],
-        ),
-    ])
 
 
 # --------------------------------------------------

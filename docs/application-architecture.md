@@ -37,8 +37,8 @@ their callable functions while retaining their standalone CLIs.
 
 | Component | Observed state | Design consequence |
 | --- | --- | --- |
-| [Baseline](../src/baseline/baseline.py) | Implements grayscale loading, fixed Viridis, PNG saving, comparison panels, batch processing, and its own CLI. | Reuse its functions; preserve the existing CLI and pixel behavior. |
-| [Main entry point](../src/main.py) | `dataset prepare` (Drive or Kaggle) and `dataset validate` subcommands. | Add the `run` subcommand here; keep it a thin argument-parsing layer. |
+| [Baseline](../src/baseline/baseline.py) | Pure Viridis method: method-specific preprocessing (validation only), LUT coloring, comparison panel. No file I/O or CLI. | Registered in the application's method table; pixel behavior unchanged. |
+| [Main entry point](../src/main.py) | `dataset prepare`, `dataset validate`, and `run` subcommands. | Keep it a thin argument-parsing layer over the services. |
 | [Content-aware method](../src/methods/alg1.py) | Empty. | Declare the method unavailable; do not pretend to produce its outputs. |
 | [Data processing](../src/dataProcessing/dataProcessing.py) | Empty. | Planned home for shared discovery and input preparation. |
 | [Evaluation](../src/evaluation/metrics.py) | Empty. | Metrics are planned, not available today. |
@@ -121,7 +121,8 @@ flowchart TB
 - **Application service:** validate the request, select methods, iterate images,
   coordinate evaluation and export, and publish the completed manifest.
 - **Input preparation:** deterministic PNG discovery and unchanged grayscale
-  decoding. Keep original pixels distinct from future model-specific inputs.
+  decoding, implemented in `src/shared_preprocessing` and reused by the baseline.
+  Keep original pixels distinct from model-specific inputs.
 - **Method adapters:** take image arrays and return method results. Do not manage
   output directories, render galleries, or launch training.
 - **Evaluation:** compute explicitly defined measurements using original images,
@@ -230,21 +231,27 @@ flowchart LR
     Original --> LUT["Fixed 256-entry Viridis LUT"]
     LUT --> Base["RGB baseline: H x W x 3"]
 
-    Original -.-> Prepare["Future model-only resize and normalization"]
-    Prepare -.-> Model["Future ResNet50 checkpoint"]
-    Model -.-> CAM["Grad-CAM for an explicit target finding"]
-    CAM -.-> Align["Align to original coordinates and normalize"]
-    Align -.-> Saliency["Float32 saliency: H x W, range 0 to 1"]
-    Original -.-> Map["Future coloring formula: not yet defined"]
-    Saliency -.-> Map
-    Map -.-> Adaptive["RGB content-aware result: H x W x 3"]
+    Original --> Prepare["Saliency preprocess: 224 x 224, 3-channel, ImageNet normalization"]
+    Prepare --> Model["ResNet50 checkpoint: one forward and backward pass"]
+    Model --> CAM["Grad-CAM at layer3[-1] for the top-predicted class"]
+    CAM --> Align["Bilinear upsampling to H x W, min-max normalization"]
+    Align --> Saliency["Float32 saliency: H x W, range 0 to 1"]
+    Saliency --> Weight["w = clip((s - 0.15) / 0.85, 0, 1)"]
+    Original --> Map["gray + w * (Viridis(gray) - gray)"]
+    LUT --> Map
+    Weight --> Map
+    Map --> Adaptive["RGB saliency-driven pseudocolor: H x W x 3"]
+    Saliency --> Jet["Jet heatmap over gray, alpha 0.65 * w"]
+    Original --> Jet
 
     Original --> Gallery["Labeled comparison gallery"]
     Base --> Gallery
-    Saliency -.-> Gallery
-    Adaptive -.-> Gallery
-    Base --> Export["Lossless PNGs and manifest"]
-    Adaptive -.-> Export
+    Jet --> Gallery
+    Adaptive --> Gallery
+    Base --> Export["Lossless PNGs, NPZ saliency, and manifest"]
+    Adaptive --> Export
+    Jet --> Export
+    Saliency --> Export
     Gallery --> Export
 ```
 
@@ -255,13 +262,14 @@ Important invariants:
 2. Both methods, when available, receive the same decoded source image.
 3. RGB is the internal output convention; convert to OpenCV's BGR only at
    encoding boundaries using the existing writer.
-4. Future Grad-CAM requires gradient computation even with the model in evaluation
-   mode. Do not wrap the entire content-aware path in inference-only execution.
-5. Record any future resize, padding, crop, target finding, checkpoint identity,
-   saliency normalization, and coloring settings. Map saliency back correctly
-   rather than assuming every transform is a simple resize.
-6. Flat or non-finite saliency needs an explicit documented policy; it must not
-   become an invented successful heatmap.
+4. Grad-CAM requires gradient computation even with the model in evaluation
+   mode. Model weights are frozen; the input requires gradients so only
+   activation gradients are computed.
+5. The model input is a full-image resize without padding or crop, so the CAM is
+   upsampled directly to the native H x W. The manifest records the checkpoint,
+   epoch, layer, class selection, transform, threshold, and coloring formulas.
+6. A flat CAM normalizes to all zeros, so the pseudocolor and overlay stay
+   grayscale; non-finite or wrongly shaped saliency is rejected.
 
 ## 5. Run lifecycle diagram
 
@@ -301,20 +309,29 @@ sequenceDiagram
     end
 ```
 
-Use sequential, one-image-at-a-time execution initially. This bounds memory
-relative to cohort size and gives deterministic output ordering. Do not promise
-latency or throughput before measuring representative runs.
+Images are processed by a bounded thread pool (`--workers`, default up to 8).
+OpenCV releases the GIL during PNG decoding and encoding, which dominate run time
+(profiled: about 50 of 91 ms per 1024×1024 image is PNG encoding). At most
+`workers` images are in memory at once, and the manifest is assembled in sorted
+input order. Measured on 880 real NIH images: 66.2 s with one worker and 20.6 s
+with eight, with byte-identical outputs. A non-thread-safe method serializes its
+own preprocessing and inference with a per-run lock; PNG reading and writing
+remain parallel. The saliency runner is declared thread-safe and instead locks
+only its Grad-CAM call, so coloring also runs in parallel (24 real images on CPU:
+28.0 s with one worker, 14.1 s with eight, byte-identical outputs).
 
 ## 6. Proposed module layout and contracts
 
-Dataset preparation modules already exist under `src\dataImport`. Image
-processing orchestration and the other contracts below remain planned.
+Dataset preparation modules exist under `src\dataImport`, and the run service
+(`application.py`) is implemented for Viridis and saliency. Evaluation remains planned.
 
 ```text
 src\
   main.py                         CLI only
-  application.py                  Run service and shared request/result types
+  application.py                  Run lifecycle, request/summary types, file writer
+  methods.py                      Method contracts, lightweight registry, Viridis runner
   requirements.txt                Dependencies for a standalone src deployment
+  requirements-saliency.txt       Optional torch/torchvision/pillow for saliency
   dataImport\
     _paths.py                     Shared default paths
     dataset_manager.py            Source dispatch and readiness checks
@@ -324,11 +341,21 @@ src\
     dataset_build.py              Cohort conversion
     dataset_validate.py           Prepared dataset validation
   baseline\
-    baseline.py                   Existing algorithm and legacy CLI retained
+    baseline.py                   Pure Viridis method functions (no I/O)
+  shared_preprocessing\
+    __init__.py                   Public discovery and decoding functions
+    preprocessing.py              Shared PNG discovery and lossless grayscale decoding
+  saliency\
+    paths.py                      Torch-free default checkpoint path
+    core.py                       Classes, model input transform, ResNet50, checkpoint loading, Grad-CAM
+    mapping.py                    Torch-free pseudocolor, Jet overlay, comparison panel
+    runner.py                     Application adapter (imported only when selected)
+    dataset.py, cnn_model.py      Training data and training/evaluation script
+    gradcam.py, run_gradcam.py    Grad-CAM demo scripts
   methods\
-    alg1.py                       Future content-aware implementation
+    alg1.py                       Empty placeholder
   dataProcessing\
-    dataProcessing.py             Discovery and shared input preparation
+    dataProcessing.py             Placeholder for future processing orchestration
   evaluation\
     metrics.py                    Future metric definitions and calculations
   visualization\
@@ -337,29 +364,36 @@ src\
 
 Run individual dataset stages as Python modules under `src.dataImport`.
 
-Start with a small explicit method table, not a dynamic plugin framework.
-Keep the initial types in the application module; split them only if actual
-dependencies justify it.
+Keep a small explicit method registry, not a dynamic plugin framework. Registry
+entries are lightweight specifications; check runtime availability before
+constructing a runner, so Viridis-only use never imports the saliency model stack.
 
 | Contract | Fields or behavior |
 | --- | --- |
 | `DatasetRequest` | Explicit source (`drive` or `kaggle`), source identifier, cache/staging locations, final dataset directory, optional expected digest. |
 | `PreparedDataset` | Validated local root and acquisition provenance path; returned only when preparation completes. |
-| `RunRequest` | Input path, output directory, selected method IDs, gallery limit, optional evaluation request. |
-| `MethodResult` | Method ID, native-resolution RGB array, optional saliency, method-specific provenance. |
+| `RunRequest` | Input path, output directory, selected method IDs, gallery limit, workers, `MethodOptions` (saliency checkpoint). |
+| `MethodOutput` | Native-resolution primary RGB array, optional named extra RGB images, optional named numeric arrays, JSON-ready per-image details. |
+| `MethodRunner` | Per-run preprocessing/coloring/comparison implementation, settings, thread-safety declaration, and cleanup. |
+| `MethodSpec` | Lightweight availability check and deferred runner factory, both given the run's `MethodOptions`. |
 | `RunSummary` | Completed manifest path and processed image count; returned only on success. |
 | Method capability | Availability plus an actionable reason when unavailable; checked before expensive work. |
 | `prepare_dataset(request)` | Selects acquisition route and returns a validated local dataset; no image processing. |
 | `run_application(request)` | Processes local inputs; no implicit network acquisition. |
 
-Reuse `apply_viridis`, `read_grayscale`, and `save_rgb`. If the shared decoder and
-writer are later moved to the data-processing module, retain compatible imports
-in the baseline module and rerun its existing tests. Do not duplicate these
-helpers or execute the baseline CLI as a subprocess.
+`methods.py` defines `MethodOutput`, `MethodRunner`, and `MethodSpec`. The
+Viridis runner wraps the baseline's `prepare_viridis_input`, `colorize_viridis`,
+and `render_comparison`; it owns no file I/O. The application owns PNG/NPZ
+writing and uses `discover_pngs` and `read_grayscale` from
+`shared_preprocessing`. Both methods share unchanged native-resolution input;
+resizing and normalization belong only to the model method's own `preprocess`.
+Model imports and checkpoint loading happen in the runner factory, after an
+availability check and before creating the output directory.
 
 ## 7. CLI and output design
 
-Dataset preparation is **implemented**; `run` commands are proposed and **not runnable yet**:
+Dataset preparation and the `run` command for Viridis and saliency are **implemented**. Repeat
+`--method` to select multiple registered methods in one run:
 
 ```powershell
 # Prepare once: download already prepared cohorts from Google Drive
@@ -371,14 +405,14 @@ Dataset preparation is **implemented**; `run` commands are proposed and **not ru
 # Check an existing prepared dataset
 .\.venv\Scripts\python.exe src\main.py dataset validate
 
-# Initial phase: single-image baseline
+# Single-image baseline
 .\.venv\Scripts\python.exe src\main.py run --input data\my_dataset\one_per_patient\images\example.png --method viridis --output-dir data\processed\runs\example-viridis
 
-# Initial phase: recursively process a folder
+# Recursively process a folder
 .\.venv\Scripts\python.exe src\main.py run --input data\my_dataset\one_per_patient\images --method viridis --gallery-size 10 --output-dir data\processed\runs\batch-viridis
 
-# Future phase only: compare both implemented methods
-.\.venv\Scripts\python.exe src\main.py run --input data\my_dataset\bounding_box_images\images --method both --output-dir data\processed\runs\comparison
+# Both methods in one run (saliency needs requirements-saliency.txt and a checkpoint)
+.\.venv\Scripts\python.exe src\main.py run --input data\my_dataset\bounding_box_images\images --method viridis --method saliency --checkpoint src\saliency\results\checkpoints\best_resnet50.pth --output-dir data\processed\runs\comparison
 ```
 
 Replace `<SHARE_LINK_OR_FILE_ID>` with the Drive share link (quoted) or its file ID,
@@ -390,26 +424,43 @@ Process a chosen cohort's `images` folder, not the whole dataset root, to keep
 cohort identity and annotation lookup unambiguous. Arbitrary local image/folder
 input remains supported without requiring a remote download.
 
-Suggested run layout:
+Run layout (`metrics.csv` is future only):
 
 ```text
 data\processed\runs\<run-name>\
   viridis\images\<source-relative-path>.png
-  content-aware\images\<source-relative-path>.png   [future only]
-  content-aware\saliency\<source-relative-path>.npy [future only]
-  comparisons\<source-relative-path>.png
+  viridis\comparisons\<source-relative-path>.png
+  saliency\images\<source-relative-path>.png        [saliency-driven pseudocolor]
+  saliency\jet_overlay\<source-relative-path>.png   [Grad-CAM Jet overlay]
+  saliency\arrays\<source-relative-path>.npz        [float32 saliency map]
+  saliency\comparisons\<source-relative-path>.png
+  <method>\images\<source-relative-path>.png
+  <method>\<name>\<source-relative-path>.png        [named extra images]
+  <method>\arrays\<source-relative-path>.npz        [when the method returns arrays]
+  <method>\comparisons\<source-relative-path>.png   [first gallery-size images]
   metrics.csv                                    [when evaluation requested]
   manifest.json                                  [published last on success]
 ```
 
-Do not create unavailable-method directories or fake metric files. Store future
-saliency as lossless numeric arrays; heatmap PNGs are visualizations, not the
+Each method owns its comparison panels, so a method-specific legend (the fixed
+Viridis 0-255 colorbar) is never attached to another method's output.
+Each method also owns its preprocessing: the application decodes each image once
+with the shared preprocessing, then calls the method's `preprocess` followed by
+`colorize`. Viridis preprocessing only validates the image; the saliency
+method's resize and normalization stay inside its own `preprocess`.
+Extra image names must be ASCII letters, digits, or `_` and must not be
+`images`, `arrays`, or `comparisons`.
+
+Do not create unavailable-method directories or fake metric files. Saliency is
+stored as lossless numeric arrays; heatmap PNGs are visualizations, not the
 numerical source for evaluation.
 
-The manifest should record a schema version, selected methods, resolved settings,
-source-relative image paths and dimensions, output paths, library versions,
-timing scope, and any model/evaluation provenance. Keep the legacy baseline
-manifest format unchanged; the new application's format is separate.
+Manifest schema version 3 records selected methods and resolved settings,
+source-relative image paths and dimensions, per-method output, extra-image,
+comparison and array paths and details (saliency: top class, its probability,
+and all class probabilities), library versions, timing scope, worker count, and
+model provenance. The manifest is written atomically after all exports succeed.
+Earlier versions are not retained.
 
 Preserve existing safeguards: input and output cannot overlap; output must be
 new or empty; invalid images fail explicitly; no completed manifest on failure.
@@ -457,9 +508,9 @@ method improves localization or diagnostic performance.
 | Phase | Deliverable | Acceptance criteria |
 | --- | --- | --- |
 | 1a: dataset preparation CLI | Drive prepared-ZIP route, existing Kaggle build route, shared validation, cache/provenance handling. | Both sources yield the same cohort contract; failed downloads/extractions never report readiness; existing data is not overwritten; no silent source fallback. |
-| 1b: runnable baseline application | Thin run CLI, shared service, single/folder input, Viridis adapter, output writer, galleries. | Existing baseline CLI/tests still pass; application outputs match the LUT exactly; unavailable methods fail before output creation; prepared datasets can be used offline. |
+| 1b: runnable baseline application | Thin run CLI, shared service, single/folder input, deferred method factories, Viridis adapter, lossless array writer, galleries. | Implemented: outputs byte-identical to the original baseline on 880 real images; unavailable methods fail before output creation; prepared datasets can be used offline. |
 | 2: evaluation foundation | Annotation parsing, precisely defined shared measures, metric export. | Synthetic cases prove coordinate handling and formulas; missing annotations and unsupported metrics are reported explicitly. |
-| 3: content-aware integration, later | Implemented coloring formula, checkpoint-backed model adapter, Grad-CAM, numeric saliency export. | Both methods use identical source pixels; shapes/ranges and class provenance are verified; no model package is required for Viridis-only runs. |
+| 3: content-aware integration | Implemented: gated-Viridis saliency pseudocolor and Jet overlay, checkpoint-backed ResNet50 adapter, Grad-CAM (`layer3[-1]`, top-predicted class), numeric saliency export. Ground-truth class selection is planned as a CLI option. | Both methods use identical source pixels; Grad-CAM matches a manual computation; shapes/ranges and class provenance are verified; no model package is required for Viridis-only runs. |
 
 Focused tests for phase 1a should use tiny synthetic archives and mocked downloads:
 both supported ZIP roots, invalid/ambiguous layouts, corrupt or HTML downloads,
@@ -468,9 +519,10 @@ cache reuse, existing output refusal, explicit source dispatch, and no readiness
 record on failure. Do not download the real dataset in automated tests.
 
 Focused tests for phase 1b should cover single-image and nested-folder runs,
-stable ordering, exact output pixels, unavailable `both` and `content-aware`
-requests, invalid inputs, output overlap, existing output refusal, and absence
-of a completed manifest after a mid-run failure.
+stable ordering, exact output pixels, unavailable methods, invalid inputs,
+output overlap, existing output refusal, runner cleanup, serialized
+non-thread-safe methods, lossless array output, repeated `--method` arguments,
+and absence of a completed manifest after a mid-run failure.
 
 Phase 1a is implemented in [main.py](../src/main.py),
 [dataset_gdrive.py](../src/dataImport/dataset_gdrive.py), and

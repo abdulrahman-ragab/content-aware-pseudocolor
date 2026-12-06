@@ -53,35 +53,118 @@ alongside the shipped `src` folder by default; use CLI path options to override 
 
 See the [main application architecture and implementation plan](docs/application-architecture.md)
 for the system diagrams and the phased integration of both methods.
-The image-processing `run` command and the content-aware method are not implemented yet.
+The saliency method additionally needs PyTorch and a trained checkpoint; see
+[Saliency method](#saliency-method).
 
-## Fixed Viridis baseline
-
-The CPU-only baseline uses OpenCV's fixed 256-entry Viridis lookup table. A given
-8-bit intensity always maps to the same RGB color, independent of the image.
-
-### Run
-
-Place the downloaded patient sample's images under `data/raw/images` (or directly
-under `data/raw`). Keep its CSV under `data/raw/metadata`. PNG discovery is recursive;
+## Application CLI: run pseudocolor methods
 
 ```powershell
-.\.venv\Scripts\python.exe src\baseline\baseline.py
+# Process a whole cohort (recursive PNG discovery)
+.\.venv\Scripts\python.exe src\main.py run --input data\my_dataset\one_per_patient\images --output-dir data\processed\runs\viridis --method viridis
+
+# Process one image, without comparison panels
+.\.venv\Scripts\python.exe src\main.py run --input data\my_dataset\bounding_box_images\images\00000032_037.png --output-dir data\processed\runs\one --gallery-size 0
 ```
+
+Each image is decoded once by the shared preprocessing. Each method then applies
+its own preprocessing (Viridis: validation only, intensities unchanged), colors the
+image, and its result is checked to be native-resolution RGB. Images are processed
+in parallel by `--workers` threads (default: up to 8); only that many images are in
+memory at once, and the manifest keeps the sorted input order. On 880 real
+1024×1024 NIH images, 8 workers took 20.6 s versus 66.2 s with `--workers 1`.
+Methods that are not thread-safe declare `parallel_safe=False`; their method
+execution is serialized while image reading and writing can still use the worker pool.
+A method may instead serialize only its own unsafe step (saliency locks only Grad-CAM).
+
+The run folder must be new or empty and must not overlap the input:
+
+```text
+<output-dir>\
+  <method>\images\<source-relative-path>.png        primary result of every method
+  <method>\<name>\<source-relative-path>.png        extra named images (saliency: jet_overlay)
+  <method>\arrays\<source-relative-path>.npz        numeric arrays (saliency: float32 map)
+  <method>\comparisons\<source-relative-path>.png   first --gallery-size images (default 10)
+  manifest.json                                     written last, only on success
+```
+
+Repeat `--method` to select more than one registered method in a run; each image
+is decoded once and passed to each selected method:
 
 ```powershell
-.\.venv\Scripts\python.exe src\baseline\baseline.py --input-dir data\raw\images --output-dir data\processed\viridis-sample --gallery-size 10
+.\.venv\Scripts\python.exe src\main.py run --input data\my_dataset\bounding_box_images\images --output-dir data\processed\runs\comparison --method viridis --method saliency
 ```
 
-The default output is `data/processed/viridis`:
+The manifest uses schema version 3 and records each method's settings and each
+image's output, extra named images, optional comparison, optional numeric-array
+archive, and method-specific details. Numeric arrays are stored losslessly as NPZ files.
+Library versions, worker count, elapsed time, and each image's size are recorded
+as well.
+A failed run stops pending images, exits with status 1, and leaves no manifest;
+choose a new output folder for the retry. New methods are registered in the
+`METHODS` table of [methods.py](src/methods.py). Method implementations are
+created only after their availability checks pass, so unavailable model
+dependencies and checkpoints fail before output creation.
 
-- `images/`: Viridis PNGs preserving source-relative paths and filenames.
-- `comparisons/`: original grayscale versus Viridis for the first 10 sorted images,
-  at native resolution, with a labeled 0-255 intensity colorbar.
-- `manifest.json`: completed-run record containing input root, relative filenames,
-  image sizes, library versions, and fixed processing settings.
+## Saliency method
 
-### Input formats and reruns
+`--method saliency` explains the classifier's **top-predicted class** with Grad-CAM
+on the ResNet50 `layer3[-1]` block and writes two images for every input:
+
+- `saliency\images\`: **saliency-driven pseudocolor**. Each pixel is blended from
+  gray toward the fixed Viridis color of its own intensity:
+  `gray + w * (Viridis(gray) - gray)`, with
+  `w = clip((saliency - 0.15) / 0.85, 0, 1)`. Non-salient regions stay gray and
+  salient regions use the baseline colors, so intensity order is kept where color appears.
+- `saliency\jet_overlay\`: the Grad-CAM Jet heatmap over gray, with alpha
+  `0.65 * w` (the prototype's overlay, rendered natively with OpenCV).
+
+The numeric saliency map (float32, native H?W, range 0-1) is saved in
+`saliency\arrays\`. The predicted class, its probability, and all 14 class
+probabilities are recorded in the manifest; the gallery comparison shows the
+original, the Jet overlay, and the pseudocolor side by side.
+
+Model input follows training: PIL bilinear resize to 224?224, three-channel
+grayscale, ImageNet normalization. One forward and backward pass per image
+selects the top class and computes Grad-CAM, which is upsampled directly to the
+native size. Only the Grad-CAM step is serialized; coloring and PNG writing
+run in parallel. CUDA is used when available.
+
+```powershell
+# Optional dependencies (CPU build), then run with a trained checkpoint
+.\.venv\Scripts\python.exe -m pip install -r src\requirements-saliency.txt --extra-index-url https://download.pytorch.org/whl/cpu
+.\.venv\Scripts\python.exe src\main.py run --input data\my_dataset\bounding_box_images\images --output-dir data\processed\runs\saliency --method saliency --checkpoint src\saliency\results\checkpoints\best_resnet50.pth
+```
+
+`--checkpoint` defaults to `src\saliency\results\checkpoints\best_resnet50.pth`,
+the file written by `src\saliency\cnn_model.py`. The checkpoint is loaded with
+`torch.load(weights_only=True)` and must contain `model_state_dict` (and, if
+present, the same 14 `disease_classes`). Missing packages or a missing checkpoint
+fail before any output is created. Viridis-only runs never import PyTorch.
+
+The model, input transform, and Grad-CAM are shared with the training and demo
+scripts through [core.py](src/saliency/core.py); the coloring functions are in
+[mapping.py](src/saliency/mapping.py) and the application adapter in
+[runner.py](src/saliency/runner.py).
+
+## Shared preprocessing
+
+[`src/shared_preprocessing`](src/shared_preprocessing/preprocessing.py) supplies the
+common input preparation for pseudocolor methods:
+
+```python
+from pathlib import Path
+from src.shared_preprocessing import discover_pngs, read_grayscale
+
+for path in discover_pngs(Path("data/my_dataset/one_per_patient/images")):
+    grayscale = read_grayscale(path)  # Native-resolution H x W uint8 array.
+```
+
+`discover_pngs` accepts a single PNG or a directory, recursively finds PNGs
+(case-insensitive extension), and sorts by source-relative path. Missing inputs,
+unsupported single-file extensions, and directories without PNGs raise errors.
+`read_grayscale` preserves the original pixels using the decoding policy below.
+There is no resizing, denoising, contrast adjustment, or intensity normalization.
+CNN-specific transforms remain separate from this shared native-resolution input.
 
 The loader accepts native 8-bit grayscale PNGs and grayscale stored as RGB/RGBA,
 but only when all three color channels are identical and any alpha channel is
@@ -93,15 +176,24 @@ Some NIH PNGs have an inconsistent embedded ICC profile, which can cause a libpn
 warning. The loader works with decoded pixel values, not color-profile transforms;
 acceptance still requires the grayscale checks above. Original files are unchanged.
 
-The output directory must be new or empty. After a failed run, keep the partial
-outputs separate and choose a new output folder, for example:
+## Fixed Viridis baseline
 
-```powershell
-.\.venv\Scripts\python.exe src\baseline\baseline.py --output-dir data\processed\viridis-validated
-```
+[baseline.py](src/baseline/baseline.py) is the CPU-only Viridis method, run through
+`src\main.py run --method viridis`. It contains only pure image functions:
+
+- `prepare_viridis_input`: its method-specific preprocessing; validates a non-empty
+  2-D `uint8` image without changing intensities or size.
+- `colorize_viridis`: OpenCV's fixed 256-entry Viridis lookup table, returned as RGB.
+  A given 8-bit intensity always maps to the same color, independent of the image.
+- `apply_viridis`: validation plus coloring, for direct use.
+- `render_comparison`: a native-resolution original-versus-Viridis panel with a
+  labeled fixed 0-255 colorbar.
+
+The application handles file discovery, decoding, PNG writing, and manifests.
 
 Tests use temporary synthetic PNGs and cover grayscale RGB/RGBA decoding,
-transparency rejection, LUT consistency, file round trips, and batch processing:
+transparency rejection, LUT consistency, comparison panels, file round trips,
+and serial and parallel runs:
 
 ```powershell
 .\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py" -v

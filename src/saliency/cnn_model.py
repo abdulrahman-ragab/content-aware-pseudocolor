@@ -12,8 +12,8 @@ from sklearn.metrics import (
 )
 
 from torch.utils.data import DataLoader
-from torchvision.models import resnet50, ResNet50_Weights
 
+from core import DEFAULT_CHECKPOINT, build_model
 from dataset import (
     NIHChestXrayDataset,
     DISEASE_CLASSES,
@@ -29,7 +29,7 @@ from dataset import (
 PROJECT_DIR = Path(__file__).resolve().parents[2]
 
 RESULTS_DIR = Path(__file__).resolve().parent / "results"
-CHECKPOINT_DIR = RESULTS_DIR / "checkpoints"
+CHECKPOINT_DIR = DEFAULT_CHECKPOINT.parent
 
 RESULTS_DIR.mkdir(parents=True, exist_ok=True)
 CHECKPOINT_DIR.mkdir(parents=True, exist_ok=True)
@@ -48,7 +48,7 @@ DEVICE = torch.device(
     "cuda" if torch.cuda.is_available() else "cpu"
 )
 
-BEST_MODEL_PATH = CHECKPOINT_DIR / "best_resnet50.pth"
+BEST_MODEL_PATH = DEFAULT_CHECKPOINT
 
 
 # ============================================================
@@ -61,36 +61,6 @@ def set_seed(seed=42):
 
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(seed)
-
-
-# ============================================================
-# Model
-# ============================================================
-
-def build_model(pretrained=True):
-    """
-    Build a ResNet50 model with a 14-class output layer.
-
-    The model returns raw logits.
-    Sigmoid is applied later when calculating probabilities.
-    """
-
-    weights = (
-        ResNet50_Weights.DEFAULT
-        if pretrained
-        else None
-    )
-
-    model = resnet50(weights=weights)
-
-    in_features = model.fc.in_features
-
-    model.fc = nn.Linear(
-        in_features,
-        NUM_CLASSES
-    )
-
-    return model
 
 
 # ============================================================
