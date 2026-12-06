@@ -9,10 +9,13 @@ from zipfile import BadZipFile, ZipFile
 
 from requests import RequestException
 
+if __package__:
+    from ._paths import DEFAULT_ARCHIVE, PROJECT_ROOT
+else:
+    from _paths import DEFAULT_ARCHIVE, PROJECT_ROOT
+
 
 LOGGER = logging.getLogger(__name__)
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_ARCHIVE = PROJECT_ROOT / "data" / "dataset" / "nih_chest_xray" / "data.zip"
 DATASET = "nih-chest-xrays/data/3"
 
 

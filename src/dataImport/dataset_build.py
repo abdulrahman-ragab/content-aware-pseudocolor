@@ -11,16 +11,24 @@ from typing import Sequence
 
 from tqdm import tqdm
 
+if __package__:
+    from ._paths import (
+        DEFAULT_EXTRACTED as DEFAULT_SOURCE, DEFAULT_OUTPUT, PROJECT_ROOT,
+        require_new_output,
+    )
+else:
+    from _paths import (
+        DEFAULT_EXTRACTED as DEFAULT_SOURCE, DEFAULT_OUTPUT, PROJECT_ROOT,
+        require_new_output,
+    )
+
 
 LOGGER = logging.getLogger(__name__)
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_SOURCE = PROJECT_ROOT / "data" / "dataset" / "nih_chest_xray" / "extracted"
-DEFAULT_OUTPUT = PROJECT_ROOT / "data" / "my_dataset"
 REQUIRED_ENTRY_COLUMNS = {"Image Index", "Patient ID", "Follow-up #"}
 REQUIRED_BBOX_COLUMNS = {"Image Index", "Finding Label"}
 
 
-def _read_header(reader: csv.DictReader, required: set[str], path: Path) -> list[str]:
+def read_csv_header(reader: csv.DictReader, required: set[str], path: Path) -> list[str]:
     if reader.fieldnames is None:
         raise ValueError(f"CSV has no header: {path}")
     fields = [field for field in reader.fieldnames if field]
@@ -28,6 +36,11 @@ def _read_header(reader: csv.DictReader, required: set[str], path: Path) -> list
     if missing:
         raise ValueError(f"{path} is missing columns: {sorted(missing)}")
     return fields
+
+
+def validate_image_index(image_name: str, path: Path) -> None:
+    if not image_name or Path(image_name).name != image_name:
+        raise ValueError(f"Invalid Image Index in {path}: {image_name!r}")
 
 
 def _find_images(source_root: Path) -> dict[str, Path]:
@@ -49,7 +62,7 @@ def _find_images(source_root: Path) -> dict[str, Path]:
 def _read_bbox_rows(path: Path) -> tuple[list[str], set[str], list[dict[str, str]]]:
     with path.open(encoding="utf-8-sig", newline="") as stream:
         reader = csv.DictReader(stream)
-        fields = _read_header(reader, REQUIRED_BBOX_COLUMNS, path)
+        fields = read_csv_header(reader, REQUIRED_BBOX_COLUMNS, path)
         rows = [
             {field: row.get(field, "") or "" for field in fields}
             for row in reader
@@ -68,13 +81,12 @@ def _select_non_bbox_image_per_patient(
     patient_ids: set[str] = set()
     with path.open(encoding="utf-8-sig", newline="") as stream:
         reader = csv.DictReader(stream)
-        fields = _read_header(reader, REQUIRED_ENTRY_COLUMNS, path)
+        fields = read_csv_header(reader, REQUIRED_ENTRY_COLUMNS, path)
         for source_row in reader:
             row = {field: source_row.get(field, "") or "" for field in fields}
             image_name = row["Image Index"]
             patient_id = row["Patient ID"]
-            if not image_name or Path(image_name).name != image_name:
-                raise ValueError(f"Invalid Image Index in {path}: {image_name!r}")
+            validate_image_index(image_name, path)
             if not patient_id:
                 raise ValueError(f"Blank Patient ID for {image_name} in {path}")
             if image_name in all_names:
@@ -117,7 +129,7 @@ def _write_filtered_csv(
 ) -> int:
     with source_path.open(encoding="utf-8-sig", newline="") as source:
         reader = csv.DictReader(source)
-        fields = _read_header(reader, required_columns, source_path)
+        fields = read_csv_header(reader, required_columns, source_path)
         destination.parent.mkdir(parents=True, exist_ok=True)
         count = 0
         with destination.open("w", encoding="utf-8", newline="") as target:
@@ -168,10 +180,7 @@ def build_dataset(
     output_root = output_root.expanduser().resolve()
     if not source_root.is_dir():
         raise FileNotFoundError(f"Extracted dataset directory not found: {source_root}")
-    if output_root.exists():
-        raise FileExistsError(
-            f"Output already exists; choose a new path to avoid overwriting: {output_root}"
-        )
+    require_new_output(output_root)
     if (
         source_root == output_root
         or source_root in output_root.parents

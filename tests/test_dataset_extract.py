@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 from zipfile import BadZipFile, ZIP_DEFLATED, ZipFile, ZipInfo
 
-from data.utils.dataset_extract import extract_archive
+from src.dataImport.dataset_extract import extract_archive
 
 
 class DatasetExtractTests(unittest.TestCase):

@@ -1,5 +1,60 @@
 # content-aware-pseudocolor
 
+## Application CLI: get `my_dataset`
+
+The CLI prepares `data\my_dataset` from one of two explicitly chosen sources.
+Run from the repository root:
+
+```powershell
+# Option 1: download the prepared my_dataset.zip shared on Google Drive ("Anyone with the link")
+.\.venv\Scripts\python.exe src\main.py dataset prepare --source drive --drive-url "<Drive share link or file ID>"
+
+# Option 2: download the full NIH dataset from Kaggle and build my_dataset from it
+.\.venv\Scripts\python.exe src\main.py dataset prepare --source kaggle
+
+# Check an existing prepared dataset
+.\.venv\Scripts\python.exe src\main.py dataset validate
+```
+
+- The Drive link can instead be set once in the `MY_DATASET_DRIVE_URL` environment
+  variable. No Google login is needed. The ZIP is cached at
+  `data\dataset\my_dataset.zip` (`--archive` to change); an existing valid ZIP there
+  is reused without network access, so a manually downloaded copy also works.
+- The ZIP may hold the cohorts at its root or inside one `my_dataset\` folder. It is
+  extracted into a temporary staging folder, validated (required metadata CSVs,
+  every listed image present and no unlisted images, annotations matching
+  metadata, disjoint cohorts), and only then moved to `--output-dir`. An
+  `acquisition.json` records the Drive file ID and archive SHA-256.
+- The Kaggle route uses the existing pipeline described under *Dataset utilities*
+  and then applies the same validation.
+- If the output folder already exists, it is validated and reused, never
+  overwritten. A Drive failure never falls back to the much larger Kaggle download.
+
+The same workflow is available from Python through
+[`DatasetManager`](src/dataImport/dataset_manager.py):
+
+```python
+from src.dataImport.dataset_manager import DatasetManager
+
+manager = DatasetManager("drive", drive_url="<Drive share link or file ID>")  # or DatasetManager("kaggle")
+summary = manager.ensure()  # or the steps: manager.fetch(); manager.prepare(); manager.validate()
+# Use manager.create() instead to reject an already existing dataset.
+```
+
+The application code, including dataset preparation, is contained in `src`.
+When shipping `src` on its own, install its dependencies in the target environment:
+
+```powershell
+python -m pip install -r src\requirements.txt
+```
+
+Data and output directories are created
+alongside the shipped `src` folder by default; use CLI path options to override them.
+
+See the [main application architecture and implementation plan](docs/application-architecture.md)
+for the system diagrams and the phased integration of both methods.
+The image-processing `run` command and the content-aware method are not implemented yet.
+
 ## Fixed Viridis baseline
 
 The CPU-only baseline uses OpenCV's fixed 256-entry Viridis lookup table. A given
@@ -128,16 +183,16 @@ The modules expose callable functions without starting downloads or builds on
 import, and retain their individual command-line interfaces:
 
 ```powershell
-.\.venv\Scripts\python.exe data\utils\dataset_download.py
-.\.venv\Scripts\python.exe data\utils\dataset_extract.py
-.\.venv\Scripts\python.exe data\utils\dataset_build.py
+.\.venv\Scripts\python.exe -m src.dataImport.dataset_download
+.\.venv\Scripts\python.exe -m src.dataImport.dataset_extract
+.\.venv\Scripts\python.exe -m src.dataImport.dataset_build
 ```
 
 The downloaded archive is expected at
 `data/dataset/nih_chest_xray/data.zip`. Extract it with a byte-level progress bar:
 
 ```powershell
-.\.venv\Scripts\python.exe data\utils\dataset_extract.py
+.\.venv\Scripts\python.exe -m src.dataImport.dataset_extract
 ```
 
 By default, files are extracted to
@@ -153,7 +208,7 @@ free disk space before extraction. `tqdm` provides the progress display.
 To prepare the project cohorts after extraction, run:
 
 ```powershell
-.\.venv\Scripts\python.exe data\utils\dataset_build.py
+.\.venv\Scripts\python.exe -m src.dataImport.dataset_build
 ```
 
 The default output is `data/my_dataset/`, with `bounding_box_images/` and

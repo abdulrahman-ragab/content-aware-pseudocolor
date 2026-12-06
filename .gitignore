@@ -3,9 +3,6 @@ __pycache__/
 *.py[cod]
 
 data/*
-!data/utils/
-data/utils/*
-!data/utils/*.py
 tests/*
 !tests/*.py
 **/kaggle.json
