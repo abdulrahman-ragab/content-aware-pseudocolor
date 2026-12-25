@@ -27,10 +27,10 @@ from numpy.typing import NDArray
 from tqdm import tqdm
 
 if __package__:
-    from .methods import METHODS, MethodOptions, MethodOutput, MethodRunner, MethodSpec
+    from .method_registry import METHODS, MethodOptions, MethodOutput, MethodRunner, MethodSpec
     from .shared_preprocessing import discover_pngs, read_grayscale
 else:
-    from methods import METHODS, MethodOptions, MethodOutput, MethodRunner, MethodSpec
+    from method_registry import METHODS, MethodOptions, MethodOutput, MethodRunner, MethodSpec
     from shared_preprocessing import discover_pngs, read_grayscale
 
 

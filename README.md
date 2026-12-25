@@ -135,7 +135,7 @@ run in parallel. CUDA is used when available.
 .\.venv\Scripts\python.exe src\main.py run --input data\my_dataset\bounding_box_images\images --output-dir data\processed\runs\saliency --method saliency --checkpoint src\saliency\results\checkpoints\best_resnet50.pth
 ```
 
-`--checkpoint` defaults to `src\saliency\results\checkpoints\best_resnet50.pth`,
+`--checkpoint` defaults to `models\checkpoints\best_resnet50.pth`,
 the file written by `src\saliency\cnn_model.py`. The checkpoint is loaded with
 `torch.load(weights_only=True)` and must contain `model_state_dict` (and, if
 present, the same 14 `disease_classes`). Missing packages or a missing checkpoint

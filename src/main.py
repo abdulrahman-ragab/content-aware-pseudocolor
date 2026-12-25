@@ -15,16 +15,16 @@ from typing import Sequence
 
 if __package__:
     from .application import DEFAULT_WORKERS, METHODS, RUN_ERRORS, RunRequest, run_application
-    from .methods import MethodOptions
-    from .dataImport.dataset_manager import (
+    from .method_registry import MethodOptions
+    from .data_import.dataset_manager import (
         DATASET_ERRORS, DEFAULT_DRIVE_ARCHIVE, DEFAULT_EXTRACTED,
         DEFAULT_KAGGLE_ARCHIVE, DEFAULT_OUTPUT, DRIVE_URL_ENV, PROJECT_ROOT,
         DatasetManager,
     )
 else:
     from application import DEFAULT_WORKERS, METHODS, RUN_ERRORS, RunRequest, run_application
-    from methods import MethodOptions
-    from dataImport.dataset_manager import (
+    from method_registry import MethodOptions
+    from data_import.dataset_manager import (
         DATASET_ERRORS, DEFAULT_DRIVE_ARCHIVE, DEFAULT_EXTRACTED,
         DEFAULT_KAGGLE_ARCHIVE, DEFAULT_OUTPUT, DRIVE_URL_ENV, PROJECT_ROOT,
         DatasetManager,

@@ -2,7 +2,13 @@
 __pycache__/
 *.py[cod]
 
-data/*
+data/source
+data/prepared/bounding_box_images/images
+data/prepared/one_per_patient/images
+models/checkpoints/*.pth
 tests/*
 !tests/*.py
 **/kaggle.json
+
+
+results

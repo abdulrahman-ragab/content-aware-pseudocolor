@@ -1,0 +1,10 @@
+{
+  "selection": "lowest Follow-up # then Image Index, excluding bbox images",
+  "summary": {
+    "bounding_box_images": 880,
+    "bounding_box_annotation_rows": 984,
+    "one_per_patient_images": 30079,
+    "patients_without_non_bbox_image": 726,
+    "cohort_overlap": 0
+  }
+}
