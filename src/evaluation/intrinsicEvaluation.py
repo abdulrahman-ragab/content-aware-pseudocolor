@@ -1,341 +1,445 @@
-#!/usr/bin/env python3
+# Intrinsic pseudo-color mapping evaluation
 
-# Intrinsic evaluation for grayscale -> pseudo-color mappings.
 
-import argparse
-import json
 from pathlib import Path
-
 import cv2
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
+from tqdm import tqdm
+
 from scipy.stats import spearmanr
+from skimage.color import rgb2lab, deltaE_ciede2000
 
 
-SUPPORTED = {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff"}
+# ---------------------------------------------------------------------
+# 1. CONFIGURATION
+# ---------------------------------------------------------------------
+
+# These paths are relative to this script's location.
+BASE_DIR = Path(__file__).resolve().parent
+
+PROJECT_ROOT = BASE_DIR.parents[1]
+PREPARED_DIR = PROJECT_ROOT / "data" / "prepared"
+TEST_CSV = PREPARED_DIR / "splits" / "test.csv"
+VIRIDIS_DIR = PROJECT_ROOT / "results" / "baseline" / "test"
+SALIENCY_DIR = PROJECT_ROOT / "results" / "saliency" / "test" / "images"
+OUTPUT_DIR = PROJECT_ROOT / "results" / "evaluation" / "intrinsic"
 
 
-def image_index(folder: Path):
-    files = [p for p in folder.rglob("*") if p.is_file() and p.suffix.lower() in SUPPORTED]
-    return {p.stem: p for p in files}
+SUPPORTED_EXTENSIONS = {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff"}
+
+# Intensity grouping:
+# 5 means intensities 0-4, 5-9, ..., 250-255 are grouped.
+BIN_WIDTH = 5
+
+# Discriminability compares colors whose original intensities differ
+# by approximately this amount. Must be a multiple of BIN_WIDTH.
+DISCRIMINABILITY_INTENSITY_STEP = 10
+
+# Approximate just-noticeable-difference reference for CIEDE2000.
+# Treat this as a configurable reference, not a universal medical threshold.
+DELTA_E_THRESHOLD = 2.3
+
+# Exclude near-black pixels if they are mostly outside-image background.
+# Set to 0 to include every pixel.
+MIN_VALID_INTENSITY = 5
+
+# Minimum number of pixels required in an intensity bin.
+MIN_PIXELS_PER_BIN = 20
 
 
-def read_gray(path):
-    img = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
-    if img is None:
-        raise ValueError(f"Could not read {path}")
-    if img.ndim == 3:
-        if img.shape[2] == 4:
-            img = cv2.cvtColor(img, cv2.COLOR_BGRA2GRAY)
-        else:
-            img = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-    if img.dtype != np.uint8:
-        # Preserve the actual dynamic range by scaling the image's own range.
-        # For standard 8-bit X-rays this branch is not used.
-        img = cv2.normalize(img, None, 0, 255, cv2.NORM_MINMAX).astype(np.uint8)
-    return img
+# ---------------------------------------------------------------------
+# 2. IMAGE LOADING AND MATCHING
+# ---------------------------------------------------------------------
+
+def read_grayscale(path):
+    image = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
+    if image is None:
+        raise ValueError(f"Could not read image: {path}")
+    return image
 
 
-def read_rgb(path):
-    img = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
-    if img is None:
-        raise ValueError(f"Could not read {path}")
-    if img.ndim == 2:
-        img = cv2.cvtColor(img, cv2.COLOR_GRAY2RGB)
-    elif img.shape[2] == 4:
-        img = cv2.cvtColor(img, cv2.COLOR_BGRA2RGB)
-    else:
-        img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
-    if img.dtype != np.uint8:
-        img = cv2.normalize(img, None, 0, 255, cv2.NORM_MINMAX).astype(np.uint8)
-    return img
+def read_color_rgb(path):
+    image = cv2.imread(str(path), cv2.IMREAD_COLOR)
+    if image is None:
+        raise ValueError(f"Could not read image: {path}")
+    return cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
 
 
-def rgb_to_lab(rgb):
-    # OpenCV float RGB input is in [0, 1]; output L* is [0, 100].
-    rgb_f = rgb.astype(np.float32) / 255.0
-    return cv2.cvtColor(rgb_f, cv2.COLOR_RGB2LAB)
+def image_index(folder, suffix):
+    """
+    Returns {common_image_id: filepath}.
+    Example:
+      00000012_000_gradcam.png -> 00000012_000
+    """
+    if not folder.exists():
+        raise FileNotFoundError(f"Folder does not exist: {folder}")
+
+    indexed = {}
+
+    for path in folder.iterdir():
+        if path.suffix.lower() not in SUPPORTED_EXTENSIONS:
+            continue
+
+        if not path.stem.endswith(suffix):
+            continue
+
+        image_id = path.stem[:-len(suffix)]
+
+        if image_id in indexed:
+            raise ValueError(
+                f"Duplicate image ID '{image_id}' in {folder}: "
+                f"{indexed[image_id].name} and {path.name}"
+            )
+
+        indexed[image_id] = path
+
+    return indexed
 
 
-def make_profile(gray, lab, n_bins):
-    """Mean Lab color for each grayscale-intensity bin; empty bins remain NaN."""
-    edges = np.linspace(0, 256, n_bins + 1)
-    bin_id = np.clip(np.digitize(gray.ravel(), edges[1:-1]), 0, n_bins - 1)
-    flat_lab = lab.reshape(-1, 3)
-    profile = np.full((n_bins, 3), np.nan, dtype=np.float64)
-    counts = np.bincount(bin_id, minlength=n_bins)
+def match_image_files():
+    if not TEST_CSV.is_file():
+        raise FileNotFoundError(f"Test split not found: {TEST_CSV}")
+    originals = {}
+    for row in pd.read_csv(TEST_CSV).to_dict("records"):
+        image_id = Path(str(row["Image Index"])).stem
+        originals[image_id] = PREPARED_DIR / str(row["image_path"])
+    viridis_files = {path.stem: path for path in VIRIDIS_DIR.glob("*.png")}
+    saliency_files = {path.stem: path for path in SALIENCY_DIR.glob("*.png")}
+    original_files = originals
 
-    for b in range(n_bins):
-        if counts[b]:
-            profile[b] = flat_lab[bin_id == b].mean(axis=0)
+    common_ids = sorted(
+        set(original_files) & set(viridis_files) & set(saliency_files)
+    )
 
-    return profile, counts
+    print(f"Original images found: {len(original_files)}")
+    print(f"Viridis images found:  {len(viridis_files)}")
+    print(f"Saliency images found: {len(saliency_files)}")
+    print(f"Complete matched triplets: {len(common_ids)}")
+
+    missing = (
+        (set(original_files) | set(viridis_files) | set(saliency_files))
+        - set(common_ids)
+    )
+    if missing:
+        print(f"WARNING: {len(missing)} image IDs do not have all three versions.")
+        print("First missing IDs:", sorted(missing)[:10])
+
+    if not common_ids:
+        raise RuntimeError(
+            "No complete image triplets found. Check folder paths and filename suffixes."
+        )
+
+    return [
+        (
+            image_id,
+            original_files[image_id],
+            viridis_files[image_id],
+            saliency_files[image_id],
+        )
+        for image_id in common_ids
+    ]
 
 
-def fill_profile(profile):
-    """Interpolate missing intensity bins; return None if fewer than 2 are populated."""
-    p = profile.copy()
-    valid = np.where(np.isfinite(p[:, 0]))[0]
-    if len(valid) < 2:
-        return None
-    x = np.arange(len(p))
+# ---------------------------------------------------------------------
+# 3. BUILD AN INTENSITY-CONDITIONED COLOR PROFILE
+# ---------------------------------------------------------------------
+
+def build_intensity_profile(gray, rgb):
+    """
+    Associates each original grayscale intensity with the mean Lab color
+    of output pixels having that intensity.
+
+    This is important:
+      - For a fixed LUT, the profile approximates the LUT itself.
+      - For a spatially varying saliency output, it is an image-level
+        conditional average. It can mix different locations/saliency values.
+
+    Returns:
+      centers: intensity-bin centers
+      mean_lab: mean Lab color for each sufficiently populated bin
+      mean_luminance: mean L* for each sufficiently populated bin
+      counts: number of pixels in each bin
+    """
+    if gray.shape[:2] != rgb.shape[:2]:
+        raise ValueError(
+            f"Image dimensions do not match: original={gray.shape}, output={rgb.shape}"
+        )
+
+    lab = rgb2lab(rgb.astype(np.float32) / 255.0)
+
+    gray_flat = gray.astype(np.uint8).ravel()
+    lab_flat = lab.reshape(-1, 3)
+
+    valid = gray_flat >= MIN_VALID_INTENSITY
+    gray_flat = gray_flat[valid]
+    lab_flat = lab_flat[valid]
+
+    number_of_bins = int(np.ceil(256 / BIN_WIDTH))
+    bin_ids = np.minimum(gray_flat // BIN_WIDTH, number_of_bins - 1)
+
+    counts = np.bincount(bin_ids, minlength=number_of_bins)
+
+    sums = np.zeros((number_of_bins, 3), dtype=np.float64)
     for channel in range(3):
-        p[:, channel] = np.interp(x, valid, p[valid, channel])
-    return p
+        sums[:, channel] = np.bincount(
+            bin_ids,
+            weights=lab_flat[:, channel],
+            minlength=number_of_bins,
+        )
+
+    mean_lab = np.full((number_of_bins, 3), np.nan, dtype=np.float64)
+    populated = counts >= MIN_PIXELS_PER_BIN
+    mean_lab[populated] = sums[populated] / counts[populated, None]
+
+    centers = np.arange(number_of_bins) * BIN_WIDTH + (BIN_WIDTH - 1) / 2
+    centers = np.minimum(centers, 255)
+
+    return centers, mean_lab, counts
 
 
-def profile_metrics(profile, n_bins):
-    p = fill_profile(profile)
-    if p is None:
-        return {}
+# ---------------------------------------------------------------------
+# 4. METRIC CALCULATIONS
+# ---------------------------------------------------------------------
 
-    d = np.diff(p, axis=0)
-    delta_e = np.linalg.norm(d, axis=1)
-    mean_de = float(np.mean(delta_e))
-    std_de = float(np.std(delta_e))
-    cv_de = float(std_de / mean_de) if mean_de > 1e-12 else 0.0
+def calculate_metrics(gray, rgb):
+    centers, mean_lab, counts = build_intensity_profile(gray, rgb)
 
-    # A CIE76 Delta-E of 2.3 is often used as an approximate just-noticeable
-    # difference under controlled viewing; here it is a descriptive threshold.
-    discriminable_pct = float(np.mean(delta_e >= 2.3) * 100.0)
+    valid_bins = np.all(np.isfinite(mean_lab), axis=1)
+    valid_indices = np.where(valid_bins)[0]
 
-    lightness = p[:, 0]
-    violations = np.diff(lightness) < 0
+    if len(valid_indices) < 4:
+        raise ValueError(
+            "Too few populated intensity bins. Consider reducing BIN_WIDTH "
+            "or MIN_PIXELS_PER_BIN."
+        )
+
+    # CIEDE2000 differences between consecutive populated bins.
+    # Only truly adjacent bins are used; gaps are not bridged.
+    adjacent_deltas = []
+    adjacent_pairs = []
+
+    for idx in range(len(mean_lab) - 1):
+        if valid_bins[idx] and valid_bins[idx + 1]:
+            delta = float(
+                deltaE_ciede2000(
+                    mean_lab[idx][None, :],
+                    mean_lab[idx + 1][None, :],
+                )[0]
+            )
+            adjacent_deltas.append(delta)
+            adjacent_pairs.append((idx, idx + 1))
+
+    adjacent_deltas = np.asarray(adjacent_deltas, dtype=float)
+
+    if len(adjacent_deltas) == 0:
+        raise ValueError("No adjacent populated intensity bins.")
+
+    # A. Perceptual uniformity: coefficient of variation of adjacent Delta E.
+    mean_adjacent_delta = float(np.mean(adjacent_deltas))
+    std_adjacent_delta = float(np.std(adjacent_deltas, ddof=0))
+
+    uniformity_cv = (
+        std_adjacent_delta / mean_adjacent_delta
+        if mean_adjacent_delta > 1e-12
+        else np.nan
+    )
+
+    # B. Discriminability: Delta E between bins separated by the configured
+    # grayscale intensity interval.
+    bin_step = round(DISCRIMINABILITY_INTENSITY_STEP / BIN_WIDTH)
+
+    if bin_step < 1:
+        raise ValueError("Discriminability intensity step must be >= BIN_WIDTH.")
+
+    discriminability_deltas = []
+
+    for idx in range(len(mean_lab) - bin_step):
+        other = idx + bin_step
+        if valid_bins[idx] and valid_bins[other]:
+            delta = float(
+                deltaE_ciede2000(
+                    mean_lab[idx][None, :],
+                    mean_lab[other][None, :],
+                )[0]
+            )
+            discriminability_deltas.append(delta)
+
+    discriminability_deltas = np.asarray(discriminability_deltas, dtype=float)
+
+    if len(discriminability_deltas):
+        discriminability_mean = float(np.mean(discriminability_deltas))
+        discriminability_median = float(np.median(discriminability_deltas))
+        distinguishable_percent = float(
+            100 * np.mean(discriminability_deltas >= DELTA_E_THRESHOLD)
+        )
+    else:
+        discriminability_mean = np.nan
+        discriminability_median = np.nan
+        distinguishable_percent = np.nan
+
+    # C. Luminance ordering: Spearman correlation between intensity-bin
+    # centers and mean output L*. Weighting is not used: each populated
+    # intensity bin contributes one point to the curve.
+    mean_luminance = mean_lab[valid_bins, 0]
+    intensity_values = centers[valid_bins]
+
+    if np.unique(mean_luminance).size > 1:
+        luminance_rho = float(
+            spearmanr(intensity_values, mean_luminance).statistic
+        )
+    else:
+        luminance_rho = np.nan
+
+    # Also report the percentage of adjacent populated bins whose mean
+    # lightness increases. This is easier to interpret than correlation alone.
+    lightness_steps = []
+    for idx in range(len(mean_lab) - 1):
+        if valid_bins[idx] and valid_bins[idx + 1]:
+            lightness_steps.append(
+                mean_lab[idx + 1, 0] - mean_lab[idx, 0]
+            )
+
+    lightness_steps = np.asarray(lightness_steps, dtype=float)
+    increasing_lightness_percent = (
+        float(100 * np.mean(lightness_steps >= 0))
+        if len(lightness_steps)
+        else np.nan
+    )
+
+    # D. Color smoothness: abruptness in the sequence of adjacent Delta E.
+    # Lower mean/max absolute change means fewer abrupt changes in transition rate.
+    if len(adjacent_deltas) >= 2:
+        delta_changes = np.abs(np.diff(adjacent_deltas))
+        smoothness_mean_jump = float(np.mean(delta_changes))
+        smoothness_max_jump = float(np.max(delta_changes))
+    else:
+        smoothness_mean_jump = np.nan
+        smoothness_max_jump = np.nan
+
     return {
-        "perceptual_uniformity_cv_deltaE": cv_de,
-        "adjacent_bin_deltaE_mean": mean_de,
-        "adjacent_bin_deltaE_median": float(np.median(delta_e)),
-        "adjacent_bin_deltaE_min": float(np.min(delta_e)),
-        "adjacent_bin_deltaE_ge_2p3_pct": discriminable_pct,
-        "luminance_spearman_profile": float(spearmanr(np.arange(n_bins), lightness).statistic),
-        "luminance_order_violations_pct": float(np.mean(violations) * 100.0),
-        "color_smoothness_second_difference": float(
-            np.mean(np.linalg.norm(np.diff(p, n=2, axis=0), axis=1))
-        ),
+        "uniformity_CV": uniformity_cv,
+        "adjacent_DeltaE_mean": mean_adjacent_delta,
+        "adjacent_DeltaE_std": std_adjacent_delta,
+        "discriminability_DeltaE_mean": discriminability_mean,
+        "discriminability_DeltaE_median": discriminability_median,
+        "discriminability_above_threshold_percent": distinguishable_percent,
+        "luminance_spearman_rho": luminance_rho,
+        "increasing_lightness_steps_percent": increasing_lightness_percent,
+        "smoothness_mean_DeltaE": smoothness_mean_jump,
+        "smoothness_max_DeltaE": smoothness_max_jump,
+        "valid_intensity_bins": int(np.sum(valid_bins)),
+        "valid_pixels": int(np.sum(counts)),
     }
 
 
-def evaluate_method(pairs, n_bins, method_name):
-    """Evaluate images separately, then calculate equal-weight image-level statistics."""
-    profiles = []
-    rows = []
-
-    for stem, gray_path, method_path in pairs:
-        gray = read_gray(gray_path)
-        rgb = read_rgb(method_path)
-        if gray.shape != rgb.shape[:2]:
-            raise ValueError(
-                f"Dimension mismatch for '{stem}': gray {gray.shape}, "
-                f"{method_name} {rgb.shape[:2]}. Align the files before evaluation."
-            )
-
-        lab = rgb_to_lab(rgb)
-        profile, _ = make_profile(gray, lab, n_bins)
-        profiles.append(profile)
-
-        metrics = profile_metrics(profile, n_bins)
-        if metrics:
-            metrics["luminance_spearman_pixels"] = float(
-                spearmanr(gray.ravel(), lab[:, :, 0].ravel()).statistic
-            )
-            metrics["image"] = stem
-            rows.append(metrics)
-
-    per_image = pd.DataFrame(rows)
-    numeric_cols = [
-        c for c in per_image.columns
-        if c != "image" and pd.api.types.is_numeric_dtype(per_image[c])
-    ]
-
-    # Each image has equal weight, regardless of its pixel count.
-    summary = {}
-    for col in numeric_cols:
-        values = per_image[col].dropna()
-        summary[f"{col}_mean"] = float(values.mean()) if len(values) else np.nan
-        summary[f"{col}_std"] = float(values.std(ddof=1)) if len(values) > 1 else 0.0
-        summary[f"{col}_median"] = float(values.median()) if len(values) else np.nan
-
-    valid_profiles = [fill_profile(p) for p in profiles]
-    valid_profiles = [p for p in valid_profiles if p is not None]
-    mean_profile = np.mean(np.stack(valid_profiles), axis=0) if valid_profiles else None
-
-    return summary, per_image, mean_profile
-
-
-def save_profile_plot(profiles, out_path):
-    plt.figure(figsize=(9, 5))
-    for name, profile in profiles.items():
-        if profile is not None:
-            plt.plot(profile[:, 0], label=f"{name}: L*")
-    plt.xlabel("Grayscale intensity bin (dark to bright)")
-    plt.ylabel("Mean CIELAB lightness L*")
-    plt.title("Intensity-conditioned lightness response")
-    plt.grid(True, alpha=0.3)
-    plt.legend()
-    plt.tight_layout()
-    plt.savefig(out_path, dpi=180)
-    plt.close()
-
-
-def save_delta_plot(profiles, out_path):
-    plt.figure(figsize=(9, 5))
-    for name, profile in profiles.items():
-        if profile is not None:
-            de = np.linalg.norm(np.diff(profile, axis=0), axis=1)
-            plt.plot(np.arange(1, len(de) + 1), de, label=name)
-    plt.xlabel("Adjacent grayscale intensity bin")
-    plt.ylabel("CIE76 Delta-E")
-    plt.title("Perceptual color change across grayscale intensity")
-    plt.grid(True, alpha=0.3)
-    plt.legend()
-    plt.tight_layout()
-    plt.savefig(out_path, dpi=180)
-    plt.close()
-
-
-def save_metric_chart(summary, out_path):
-    """Plot image-level means with standard-deviation error bars."""
-    metrics = [
-        ("perceptual_uniformity_cv_deltaE", "Uniformity CV\\n(lower is better)"),
-        ("adjacent_bin_deltaE_mean", "Mean adjacent ΔE\\n(higher = more separation)"),
-        ("luminance_spearman_pixels", "Pixel luminance Spearman\\n(closer to +1 is better)"),
-        ("color_smoothness_second_difference", "Color smoothness\\n(lower is smoother)"),
-    ]
-    methods = list(summary.keys())
-    fig, axes = plt.subplots(2, 2, figsize=(11, 8))
-    for ax, (key, title) in zip(axes.ravel(), metrics):
-        means = [summary[m].get(f"{key}_mean", np.nan) for m in methods]
-        stds = [summary[m].get(f"{key}_std", 0.0) for m in methods]
-        ax.bar(methods, means, yerr=stds, capsize=5)
-        ax.set_title(title)
-        ax.tick_params(axis="x", rotation=12)
-        ax.grid(axis="y", alpha=0.25)
-    fig.suptitle("Intrinsic pseudo-color evaluation (mean ± SD across images)")
-    fig.tight_layout()
-    fig.savefig(out_path, dpi=180)
-    plt.close(fig)
-
-
-def save_paired_metric_plot(base_df, ours_df, out_path):
-    """Plot paired per-image results to show image-to-image variation."""
-    metrics = [
-        ("perceptual_uniformity_cv_deltaE", "Uniformity CV"),
-        ("adjacent_bin_deltaE_mean", "Mean adjacent ΔE"),
-        ("luminance_spearman_pixels", "Pixel luminance Spearman"),
-        ("color_smoothness_second_difference", "Color smoothness"),
-    ]
-    merged = base_df.merge(ours_df, on="image", suffixes=("_baseline", "_ours"))
-    fig, axes = plt.subplots(2, 2, figsize=(11, 8))
-    for ax, (key, title) in zip(axes.ravel(), metrics):
-        for _, row in merged.iterrows():
-            ax.plot(
-                [0, 1],
-                [row[f"{key}_baseline"], row[f"{key}_ours"]],
-                marker="o",
-                alpha=0.65,
-            )
-        ax.set_xticks([0, 1], ["Viridis", "Saliency-aware"])
-        ax.set_title(title)
-        ax.grid(axis="y", alpha=0.25)
-    fig.suptitle("Paired per-image metric comparison")
-    fig.tight_layout()
-    fig.savefig(out_path, dpi=180)
-    plt.close(fig)
-
-
-def save_examples(pairs, baseline_dir, ours_dir, out_dir, max_examples=3):
-    out_dir.mkdir(parents=True, exist_ok=True)
-    for i, (stem, gray_path, _) in enumerate(pairs[:max_examples], start=1):
-        gray = read_gray(gray_path)
-        base = read_rgb(image_index(baseline_dir)[stem])
-        ours = read_rgb(image_index(ours_dir)[stem])
-        fig, axes = plt.subplots(1, 3, figsize=(13, 4))
-        axes[0].imshow(gray, cmap="gray", vmin=0, vmax=255)
-        axes[0].set_title("Original grayscale")
-        axes[1].imshow(base)
-        axes[1].set_title("Fixed-LUT baseline")
-        axes[2].imshow(ours)
-        axes[2].set_title("Saliency-aware (partial)")
-        for ax in axes:
-            ax.axis("off")
-        fig.suptitle(stem)
-        fig.tight_layout()
-        fig.savefig(out_dir / f"{i:02d}_{stem}.png", dpi=180, bbox_inches="tight")
-        plt.close(fig)
-
+# ---------------------------------------------------------------------
+# 5. PROCESS ALL MATCHED IMAGES
+# ---------------------------------------------------------------------
 
 def main():
-    parser = argparse.ArgumentParser(description="Evaluate intrinsic pseudo-color mapping metrics.")
-    parser.add_argument("--gray-dir", required=True, type=Path, help="Original grayscale images folder")
-    parser.add_argument("--baseline-dir", required=True, type=Path, help="Fixed-LUT RGB output folder")
-    parser.add_argument("--ours-dir", required=True, type=Path, help="Saliency-aware RGB output folder")
-    parser.add_argument("--out-dir", default=Path("evaluation_results"), type=Path)
-    parser.add_argument("--bins", default=32, type=int, help="Intensity bins (default: 32)")
-    parser.add_argument("--examples", default=3, type=int)
-    args = parser.parse_args()
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
-    for folder in (args.gray_dir, args.baseline_dir, args.ours_dir):
-        if not folder.is_dir():
-            raise SystemExit(f"Folder does not exist: {folder}")
+    triplets = match_image_files()
+    rows = []
 
-    gray_idx = image_index(args.gray_dir)
-    base_idx = image_index(args.baseline_dir)
-    ours_idx = image_index(args.ours_dir)
-    common = sorted(set(gray_idx) & set(base_idx) & set(ours_idx))
-    if not common:
-        raise SystemExit(
-            "No matching filenames found. Each image must have the same filename stem "
-            "in grayscale, baseline, and ours folders."
-        )
+    for image_id, original_path, viridis_path, saliency_path in tqdm(
+        triplets, desc="Intrinsic evaluation", unit="image"
+    ):
+        # print(f"\nProcessing: {image_id}")
 
-    base_pairs = [(s, gray_idx[s], base_idx[s]) for s in common]
-    ours_pairs = [(s, gray_idx[s], ours_idx[s]) for s in common]
-    args.out_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            original = read_grayscale(original_path)
+            viridis = read_color_rgb(viridis_path)
+            saliency = read_color_rgb(saliency_path)
 
-    base_metrics, base_per_image, base_profile = evaluate_method(
-        base_pairs, args.bins, "Baseline"
-    )
-    ours_metrics, ours_per_image, ours_profile = evaluate_method(
-        ours_pairs, args.bins, "Ours"
-    )
+            for method, color_image in [
+                ("Viridis", viridis),
+                ("Saliency", saliency),
+            ]:
+                metrics = calculate_metrics(original, color_image)
+                row = {"image_id": image_id, "method": method, **metrics}
+                rows.append(row)
 
-    summary = {"Baseline (Viridis)": base_metrics, "Ours (saliency-aware)": ours_metrics}
-    pd.DataFrame(summary).T.to_csv(args.out_dir / "intrinsic_summary_mean_std.csv", index_label="method")
-    base_per_image.assign(method="Baseline (Viridis)").to_csv(
-        args.out_dir / "baseline_per_image.csv", index=False
-    )
-    ours_per_image.assign(method="Ours (saliency-aware)").to_csv(
-        args.out_dir / "ours_per_image.csv", index=False
-    )
+                # print(
+                #     f"  {method}: "
+                #     f"Uniformity CV={metrics['uniformity_CV']:.4f}, "
+                #     f"Discriminability={metrics['discriminability_DeltaE_mean']:.3f}, "
+                #     f"Luminance rho={metrics['luminance_spearman_rho']:.4f}, "
+                #     f"Smoothness jump={metrics['smoothness_mean_DeltaE']:.3f}"
+                # )
 
-    with open(args.out_dir / "intrinsic_summary.json", "w", encoding="utf-8") as f:
-        json.dump({
-            "n_images": len(common),
-            "n_bins": args.bins,
-            "aggregation": "equal-weight mean and sample standard deviation across per-image metrics",
-            "metrics": summary
-        }, f, indent=2)
+        except Exception as exc:
+            print(f"  SKIPPED {image_id}: {exc}")
 
-    save_profile_plot(
-        {"Baseline (Viridis)": base_profile, "Ours (saliency-aware)": ours_profile},
-        args.out_dir / "luminance_profiles.png",
-    )
-    save_delta_plot(
-        {"Baseline (Viridis)": base_profile, "Ours (saliency-aware)": ours_profile},
-        args.out_dir / "deltaE_profiles.png",
-    )
-    save_metric_chart(summary, args.out_dir / "metric_comparison.png")
-    save_paired_metric_plot(
-        base_per_image, ours_per_image, args.out_dir / "paired_per_image_metrics.png"
-    )
-    save_examples(base_pairs, args.baseline_dir, args.ours_dir,
-                  args.out_dir / "qualitative_examples", args.examples)
+    if not rows:
+        raise RuntimeError("No images were successfully evaluated.")
 
-    print(f"Evaluated {len(common)} matched images.")
-    print(f"Results saved to: {args.out_dir.resolve()}")
-    print("\nAggregate metrics:")
-    print(pd.DataFrame(summary).T.to_string())
+    results = pd.DataFrame(rows)
+    per_image_path = OUTPUT_DIR / "per_image_metrics.csv"
+    results.to_csv(per_image_path, index=False)
+
+    # Mean and standard deviation across images, separately for each method.
+    numeric_columns = results.select_dtypes(include=[np.number]).columns.tolist()
+
+    summary = results.groupby("method")[numeric_columns].agg(["mean", "std"])
+    summary_path = OUTPUT_DIR / "summary_metrics.csv"
+    summary.to_csv(summary_path)
+
+    # Paired difference: Saliency minus Viridis for each image.
+    # Positive/negative interpretation depends on the metric.
+    wide = results.pivot(index="image_id", columns="method", values=numeric_columns)
+    paired_rows = []
+
+    for metric in numeric_columns:
+        if ("Saliency" in wide[metric].columns and
+                "Viridis" in wide[metric].columns):
+            difference = wide[metric]["Saliency"] - wide[metric]["Viridis"]
+            paired_rows.append({
+                "metric": metric,
+                "mean_Saliency_minus_Viridis": difference.mean(),
+                "std_paired_difference": difference.std(),
+                "number_of_pairs": difference.notna().sum(),
+            })
+
+    paired = pd.DataFrame(paired_rows)
+    paired_path = OUTPUT_DIR / "paired_comparison.csv"
+    paired.to_csv(paired_path, index=False)
+
+    # Distribution plots: each dot/box represents the per-image metric values.
+    plot_metrics = [
+        "uniformity_CV",
+        "adjacent_DeltaE_mean",
+        "adjacent_DeltaE_std",
+        "discriminability_DeltaE_mean",
+        "discriminability_DeltaE_median",
+        "discriminability_above_threshold_percent",
+        "luminance_spearman_rho",
+        "increasing_lightness_steps_percent",
+        "smoothness_mean_DeltaE",
+        "smoothness_max_DeltaE",
+    ]
+
+    for metric in plot_metrics:
+        plt.figure(figsize=(7, 5))
+        data = [
+            results.loc[results["method"] == method, metric].dropna().values
+            for method in ["Viridis", "Saliency"]
+        ]
+        plt.boxplot(data, tick_labels=["Viridis", "Saliency"], showmeans=True)
+        plt.ylabel(metric)
+        plt.title(f"Intrinsic metric comparison: {metric}")
+        plt.grid(axis="y", alpha=0.3)
+        plt.tight_layout()
+        plt.savefig(OUTPUT_DIR / f"metric_{metric}.png", dpi=200)
+        plt.close()
+
+    print("\nEvaluation completed.")
+    print(f"Per-image results: {per_image_path}")
+    print(f"Summary results:   {summary_path}")
+    print(f"Paired comparison: {paired_path}")
+    print(f"Plots folder:      {OUTPUT_DIR}")
 
 
 if __name__ == "__main__":
