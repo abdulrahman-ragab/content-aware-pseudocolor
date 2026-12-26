@@ -11,7 +11,7 @@ import numpy as np
 from src.application import RunRequest, run_application
 from src.baseline.baseline import apply_viridis
 from src.main import main
-from src.methods import MethodOptions
+from src.method_registry import MethodOptions
 from src.saliency.mapping import jet_overlay, saliency_pseudocolor, saliency_weight
 
 HAS_TORCH = all(

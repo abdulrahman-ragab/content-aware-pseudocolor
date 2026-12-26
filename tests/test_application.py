@@ -16,7 +16,7 @@ import numpy as np
 from src.application import METHODS, RunRequest, run_application, save_arrays, save_rgb
 from src.baseline.baseline import apply_viridis, render_comparison
 from src.main import main
-from src.methods import MethodOutput, MethodSpec, ViridisRunner
+from src.method_registry import MethodOutput, MethodSpec, ViridisRunner
 
 
 def decode_rgb(path: Path) -> np.ndarray:
