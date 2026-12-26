@@ -1,6 +1,7 @@
 """Train on grayscale train/validation splits; compare three test representations."""
 
 from pathlib import Path
+import argparse
 import sys
 
 import numpy as np
@@ -73,27 +74,35 @@ def score(y,p,representation):
     except ValueError: auc=float("nan")
     return {"representation":representation,"macro_precision":precision_score(y,pred,average="macro",zero_division=0),"macro_recall":recall_score(y,pred,average="macro",zero_division=0),"macro_f1":f1_score(y,pred,average="macro",zero_division=0),"macro_roc_auc":auc}
 
-def main():
+def main(test_only=False):
     OUT.mkdir(parents=True,exist_ok=True); CHECKPOINT.parent.mkdir(parents=True,exist_ok=True)
-    train=DataLoader(SplitImages(SPLITS/"train.csv","gray"),batch_size=BATCH,shuffle=True,num_workers=0)
-    val=DataLoader(SplitImages(SPLITS/"val.csv","gray"),batch_size=BATCH,num_workers=0)
-    model=build_model(pretrained=True).to(DEVICE); loss_fn=torch.nn.BCEWithLogitsLoss(); opt=torch.optim.AdamW(model.parameters(),lr=1e-4)
-    best=float("inf")
-    for epoch in range(EPOCHS):
-        model.train(); total=0
-        for x,y in tqdm(train,desc=f"Train {epoch+1}/{EPOCHS}"):
-            x=x.to(DEVICE); y=y.to(DEVICE); opt.zero_grad(); loss=loss_fn(model(x),y); loss.backward(); opt.step(); total+=loss.item()*len(y)
-        model.eval(); vtotal=0
-        with torch.no_grad():
-            for x,y in tqdm(val,desc="Validate",leave=False): vtotal+=loss_fn(model(x.to(DEVICE)),y.to(DEVICE)).item()*len(y)
-        vloss=vtotal/len(val.dataset); print(f"Epoch {epoch+1}: train_loss={total/len(train.dataset):.4f}, val_loss={vloss:.4f}")
-        if vloss<best:
-            best=vloss; torch.save({"model_state_dict":model.state_dict(),"disease_classes":DISEASE_CLASSES,"epoch":epoch+1},CHECKPOINT)
+    if test_only and not CHECKPOINT.is_file():
+        raise FileNotFoundError(f"Test-only mode requires a checkpoint: {CHECKPOINT}")
+    model=build_model(pretrained=True).to(DEVICE)
+    if not test_only:
+        train=DataLoader(SplitImages(SPLITS/"train.csv","gray"),batch_size=BATCH,shuffle=True,num_workers=0)
+        val=DataLoader(SplitImages(SPLITS/"val.csv","gray"),batch_size=BATCH,num_workers=0)
+        loss_fn=torch.nn.BCEWithLogitsLoss(); opt=torch.optim.AdamW(model.parameters(),lr=1e-4)
+        best=float("inf")
+        for epoch in range(EPOCHS):
+            model.train(); total=0
+            for x,y in tqdm(train,desc=f"Train {epoch+1}/{EPOCHS}"):
+                x=x.to(DEVICE); y=y.to(DEVICE); opt.zero_grad(); loss=loss_fn(model(x),y); loss.backward(); opt.step(); total+=loss.item()*len(y)
+            model.eval(); vtotal=0
+            with torch.no_grad():
+                for x,y in tqdm(val,desc="Validate",leave=False): vtotal+=loss_fn(model(x.to(DEVICE)),y.to(DEVICE)).item()*len(y)
+            vloss=vtotal/len(val.dataset); print(f"Epoch {epoch+1}: train_loss={total/len(train.dataset):.4f}, val_loss={vloss:.4f}")
+            if vloss<best:
+                best=vloss; torch.save({"model_state_dict":model.state_dict(),"disease_classes":DISEASE_CLASSES,"epoch":epoch+1},CHECKPOINT)
     checkpoint=torch.load(CHECKPOINT,map_location=DEVICE,weights_only=True); model.load_state_dict(checkpoint["model_state_dict"])
+    print(f"Testing checkpoint from epoch {checkpoint.get('epoch', 'unknown')} on {DEVICE}.")
     results=[]
     for mode in ("gray","viridis","saliency"):
         ds=SplitImages(SPLITS/"test.csv",mode); y,p=predict(model,DataLoader(ds,batch_size=BATCH,num_workers=0)); results.append(score(y,p,mode))
     pd.DataFrame(results).to_csv(OUT/"test_metrics.csv",index=False)
     print(f"Saved test metrics to {OUT/'test_metrics.csv'}; checkpoint: {CHECKPOINT}")
 
-if __name__ == "__main__": main()
+if __name__ == "__main__":
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--test-only",action="store_true",help="Skip training and evaluate the saved best-validation checkpoint.")
+    main(test_only=parser.parse_args().test_only)
