@@ -82,9 +82,9 @@
 % TITLE & MAIN DOCUMENT
 % ============================================================
 \title{
-    \LARGE Project Proposal \& Literature Review \\[6pt]
-    \large Content-Aware Pseudo-Color Mapping for
-    Scientific/Medical Grayscale Images
+    \LARGE Content-Aware Pseudo-Color Mapping for
+    Scientific/Medical Grayscale Images\\[4pt]
+    \large Final Report
 }
 
 \author{
@@ -103,15 +103,12 @@
 \maketitle
 
 \begin{abstract}
-\todo{150--250 words. Problem, approach, dataset, headline quantitative result vs.
-the stated baseline/SOTA reference, and one-sentence takeaway. Write this last.}
+Fixed pseudo-color lookup tables assign colors according to pixel intensity but do not adapt their output to spatially important image regions. This project implements a Grad-CAM-guided pseudo-color mapping for NIH ChestX-ray14 chest radiographs and compares it with a fixed Viridis lookup table. A ResNet50 generates saliency maps, which weight a blend between grayscale and the intensity-matched Viridis color. On the test images, the saliency-guided mapping largely preserved lightness ordering, but its mean coefficient of variation of adjacent perceptual color differences was higher than fixed Viridis (0.4023 versus 0.1656), and fewer intensity-bin pairs met the discriminability threshold (94.23\% versus 100\%). On 880 images with bounding-box annotations, the saliency mask achieved mean recall of 0.5946 and mean IoU of 0.1369. A separate frozen TorchXRayVision DenseNet121 comparison found higher recall and ROC-AUC for saliency-guided inputs than for Viridis, but slightly lower precision and F1; grayscale had the highest ROC-AUC overall. These classifier results are descriptive because the pretrained model was trained on NIH ChestX-ray14. Overall, saliency guidance adds spatially varying emphasis but trades off some intrinsic color-map consistency, and the experiments do not establish diagnostic benefit.
 \end{abstract}
 
 \section{Introduction}
 \label{sec:intro}
-\todo{What problem, why it matters, what you did, and a one-paragraph summary of your
-findings (reviewers should be able to read the intro and abstract alone and know what
-you found).}
+Fixed pseudo-color maps assign the same color to pixels with the same grayscale intensity, regardless of their spatial importance. This project examines whether Grad-CAM saliency can add spatial emphasis to a fixed Viridis mapping while retaining useful perceptual properties. We generate saliency maps with a ResNet50 and compare fixed Viridis with a saliency-guided blend using intrinsic color metrics, bounding-box localization, and a separate frozen pretrained classifier. Saliency guidance largely preserved lightness ordering, but reduced color-step uniformity and discriminability. Its localization against annotated boxes was limited. In the classifier comparison, saliency-guided inputs had higher recall and ROC-AUC than Viridis, while Viridis had slightly higher precision and F1; grayscale had the highest ROC-AUC. These results show a trade-off rather than an overall advantage for saliency mapping.
 
 \section{Related Work}
 \label{sec:related}
@@ -332,11 +329,11 @@ The final output of this stage is a set of normalized saliency maps associated w
 
 The dataset used was the publicly available NIH Chest X-ray dataset \citep{Wang2017ChestXRay8} distributed through Kaggle. It contains 112,120 chest radiographs from 30,805 unique patients, provided as $1024 \times 1024$ images with image-level metadata, including patient identifiers, follow-up indices, view positions, and finding labels. The labels cover 14 thoracic conditions and a ``No Finding'' category; multiple findings may occur in one image. Kaggle lists the dataset under the CC0~1.0 public-domain dedication. We will retain the source documentation, acknowledge the dataset creators, make no attempt to re-identify patients, and present our results as visualization experiments rather than clinically validated diagnostic findings.
 
-To reduce repeated observations of the same patient and keep the study manageable, we retain only the first available image for each patient. Operationally, we sort records within each patient by \texttt{Follow-up \#} in ascending order, breaking ties by \texttt{Image Index}, and retain the first record. This is a reproducible index-based definition, not an independently verified acquisition date. The cohort size is 30,805 images. The selected patient identifiers, filenames, and selection rule are saved in a cohort manifest via an automated Python script.
+To reduce repeated observations of the same patient and keep the study manageable, we retain only the first available image for each patient. Operationally, we sort records within each patient by \texttt{Follow-up \#} in ascending order, breaking ties by \texttt{Image Index}, and retain the first record. This is a reproducible index-based definition, not an independently verified acquisition date. The cohort size is 30,959 images. The selected patient identifiers, filenames, and selection rule are saved in a cohort manifest via an automated Python script.
 
 \subsubsection{Training, Validation, and Test Protocol}
 
-The selected patients are divided into 70\% training, 20\% validation, and 10\% testing. We shuffle a deterministically ordered patient list, assign $\lfloor 0.70N \rfloor$ patients to training and $\lfloor 0.20N \rfloor$ to validation, and assign the remainder to testing, where $N$ is the verified cohort size. For $N=30{,}805$, this gives 21,563 training, 6,161 validation, and 3,081 test images. Patient identifiers are disjoint across the three splits, and the assignment is saved rather than regenerated during each experiment.
+The selected patients are divided into 70\% training, 20\% validation, and 10\% testing. We shuffle a deterministically ordered patient list, assign $\lfloor 0.70N \rfloor$ patients to training and $\lfloor 0.20N \rfloor$ to validation, and assign the remainder to testing, where $N$ is the verified cohort size. For $N=30{,}959$, this gives 21,643 training, 6,220 validation, and 3,096 test images. Patient identifiers are disjoint across the three splits, and the assignment is saved rather than regenerated during each experiment.
 
 Training data is used for any learned components or fitted preprocessing parameters, validation data for selecting hyperparameters, and test data only for the final comparison. The fixed-LUT baseline requires no training. Both methods are evaluated on the same held-out images; finding-label and view-position distributions are reported for each split to make potential imbalances visible.
 
@@ -362,8 +359,44 @@ One image per patient: expected $N=30{,}805$. Custom 70/20/10 patient-level spli
 \end{table}
 
 \subsection{Baseline(s)}
-\todo{Exact baseline(s) you compare against, and confirmation that your reproduction
-matches published numbers (or an explanation of any gap).}
+we compare the proposed saliency-aware mapping against a fixed
+Viridis lookup table. The baseline uses OpenCV's
+\texttt{cv2.applyColorMap} with \texttt{cv2.COLORMAP\_VIRIDIS}: each
+8-bit intensity in $[0,255]$ is mapped to a fixed RGB color independently
+of image content. It introduces no learned parameters, saliency
+weighting or other content-aware adjustments.
+Native resolution and original pixel intensities are preserved.
+
+An initial baseline module has already been implemented and run on
+10 images from 10 different patients. Its outputs have been checked
+pixel-for-pixel against the fixed LUT.
+The baseline module accepts
+8-bit grayscale PNGs, including grayscale stored as identical RGB
+channels with a fully opaque alpha channel.
+The module produces color PNGs, grayscale--Viridis comparison
+figures with an intensity colorbar, and a completed-run manifest recording
+input filenames, dimensions, library versions, and processing settings.
+
+Figure~\ref{fig:viridis-baseline-samples} shows three initial baseline
+examples. These illustrate the fixed intensity-to-color mapping, not
+evidence of improved diagnostic performance.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth,height=0.22\textheight,keepaspectratio]
+{images/00000001_000.png}\par\medskip
+\includegraphics[width=\linewidth,height=0.22\textheight,keepaspectratio]
+{images/00000002_000.png}\par\medskip
+\includegraphics[width=\linewidth,height=0.22\textheight,keepaspectratio]
+{images/00000003_000.png}
+\caption{Initial fixed-LUT baseline samples for images
+\texttt{00000001\_000.png}, \texttt{00000002\_000.png}, and
+\texttt{00000003\_000.png} (top to bottom). Each example shows the
+original grayscale image on the left and its fixed Viridis mapping
+on the right, with a colorbar for intensities from 0 to 255.}
+\label{fig:viridis-baseline-samples}
+\end{figure}
+\FloatBarrier
 
 \subsection{Metrics \& Protocol}
 \subsubsection{Evaluation Criteria}
@@ -379,7 +412,7 @@ We use two complementary evaluation methods: \textbf{intrinsic color-mapping qua
     \item \textbf{Downstream-Task Evaluation}
     \begin{itemize}
         \item \textbf{ROI Localization (880 annotated test images):} Compares thresholded or selected regions from the saliency-guided output against NIH Chest X-ray14 bounding boxes. It tests whether saliency emphasizes annotated findings rather than spreading attention uniformly.
-        \item \textbf{Image Classification Using a Grayscale-Trained Model:} Trains and validates the classifier on original grayscale images, then tests the frozen model directly on original grayscale, Viridis, and saliency-guided Viridis images without converting them back to grayscale. \todo{Reconcile split counts: Section 3.1.2 states 21,563 / 6,161 / 3,081 vs. earlier 21,643 / 6,220 / 3,096.}
+        \item \textbf{Image Classification Using a Pretrained Model:} Evaluates the frozen TorchXRayVision DenseNet121 model \citep{cohen2022torchxrayvision} (\texttt{densenet121-res224-nih}) on the test set without additional training. The model has 18 output labels; outputs corresponding by name to the 14 project classes are used for evaluation. Original grayscale images are passed as single-channel inputs, while Viridis and SAM images are converted to grayscale luminance before inference. The model’s required input scaling and label ordering are applied.
     \end{itemize}
 \end{enumerate}
 
@@ -398,7 +431,7 @@ We use two complementary evaluation methods: \textbf{intrinsic color-mapping qua
         \item \textbf{ROI Localization:}
         \begin{itemize}
             \item \textbf{IoU:} $|\hat{R}\cap R|/|\hat{R}\cup R|$ between predicted region $\hat{R}$ and ground-truth bounding box $R$ \citep{reinke2024understanding}.
-            \item \textbf{Precision and Recall:} Spatial precision $|\hat{R}\cap R|/|\hat{R}|$ and spatial recall $|\hat{R}\cap R|/|R|$ \citep{reinke2024understanding}.
+            \item \textbf{Recall:} Spatial recall $|\hat{R}\cap R|/|R|$ \citep{reinke2024understanding}.
             \item \textbf{Localization Error:} Euclidean distance $\|\hat{p} - p\|_2$ between predicted and ground-truth region centers \citep{oksuz2018localization}.
         \end{itemize}
         \item \textbf{Classification:}
@@ -412,58 +445,182 @@ We use two complementary evaluation methods: \textbf{intrinsic color-mapping qua
 \section{Results}
 \label{sec:results}
 
-\begin{table}[htbp]
-\centering
-\caption{Main quantitative comparison against the baseline.}
-\label{tab:main}
-\begin{tabular}{@{}lcccc@{}}
-\toprule
-\textbf{Method} & \textbf{Metric 1} & \textbf{Metric 2} & \textbf{Metric 3} & \textbf{Compute/Runtime} \\
-\midrule
-Baseline & \todo{val} & \todo{val} & \todo{val} & \todo{val} \\
-Ours     & \todo{val} & \todo{val} & \todo{val} & \todo{val} \\
-\bottomrule
-\end{tabular}
-\end{table}
+\subsection{Intrinsic Color-Mapping Results}
+Figure~\ref{fig:visual_comparison} shows five test examples as grayscale, fixed Viridis, and Grad-CAM-based Saliency-Aware Mapping (SAM).
 
-\begin{figure}[htbp]
-\centering
-% \includegraphics[width=0.48\linewidth]{figures/qual1.png}
-% \includegraphics[width=0.48\linewidth]{figures/qual2.png}
-\caption{\todo{Qualitative comparison. Describe exactly what is shown, including any
-failure cases -- do not caption a figure with what you expected it to show.}}
-\label{fig:qual}
+\begin{figure}[H]
+    \centering
+    \includegraphics[
+        width=\linewidth,
+        height=0.72\textheight,
+        keepaspectratio
+    ]{images/five_case_visual_comparison.png}
+    \caption{Visual comparison of the original grayscale chest X-ray images,
+    fixed-LUT Viridis representations, and the Grad-CAM-based
+    Saliency-Aware Mapping (SAM) prototype across five test samples.}
+    \label{fig:visual_comparison}
 \end{figure}
 
+\FloatBarrier
+
+Figure~\ref{fig:intrinsic_metrics} compares the intrinsic metrics across the test images, and Table~\ref{tab:intrinsic_metric} reports their mean and standard deviation. The fixed Viridis baseline has lower uniformity variation than SAM (CV 0.1656 ± 0.0143 versus 0.4023 ± 0.2015). It also has a higher percentage of distinguishable bin pairs (100.00\% ± 0.00\% versus 94.23\% ± 4.93\%) and smaller maximum adjacent-bin color jumps (1.0539 ± 0.5418 versus 3.7157 ± 3.0689). Both methods preserve lightness ordering closely, with mean Spearman correlation near 1. These results show that SAM retains brightness ordering while making color transitions less uniform and locally less smooth than fixed Viridis.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[
+        width=\linewidth,
+        height=0.72\textheight,
+        keepaspectratio
+    ]{images/intrinsic_evaluation.jpeg}
+    \caption{Intrinsic metric comparison between the fixed-LUT
+    Viridis baseline and the Grad-CAM-based SAM prototype across test images:
+    (a) perceptual uniformity, (b) discriminability, (c) luminance ordering,
+    and (d) color smoothness. Boxplots show medians (orange lines), means
+    (green triangles), interquartile ranges, whiskers, and outliers.}
+    \label{fig:intrinsic_metrics}
+\end{figure}
+
+\begin{table}[H]
+    \centering
+    \caption{Intrinsic metric comparison between the fixed-LUT
+    Viridis baseline and the Grad-CAM-based SAM prototype. Results are
+    reported as mean $\pm$ standard deviation.}
+    \label{tab:intrinsic_metric}
+    \small
+    \begin{tabular}{@{}lcc@{}}
+        \toprule
+        \textbf{Metric} &
+        \textbf{Viridis LUT} &
+        \textbf{Grad-CAM-based SAM} \\
+        \midrule
+        Uniformity CV
+        & $\mathbf{0.1656 \pm 0.0143}$
+        & $0.4023 \pm 0.2015$ \\
+        Discriminability ($\Delta E \ge 2.3$, \%)
+        & $\mathbf{100 \pm 0.000}$
+        & $94.23 \pm 4.931$ \\
+        Luminance Spearman
+        & $\mathbf{1.000 \pm 0.000}$
+        & $1.000 \pm 0.000$ \\
+        Color Smoothness (max $\Delta E$ jump)
+        & $\mathbf{1.0539 \pm 0.5418}$
+        & $3.7157 \pm 3.0689$ \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+\subsection{ROI Localization Results}
+Figure~\ref{fig:roi_visual_comparison} shows 12 examples with grayscale images, Grad-CAM overlays, and overlap between the annotated boxes and thresholded saliency regions. Table~\ref{tab:roi_metrics} reports mean IoU of 0.1369, mean recall of 0.5946, and mean localization error of 231 pixels. The saliency regions overlap some annotated findings, but their average overlap with the boxes is limited. These measurements assess localization against the available annotations; they do not establish diagnostic accuracy.
+\begin{figure}[H]
+    \centering
+    \includegraphics[
+        width=\linewidth,
+        height=0.72\textheight,
+        keepaspectratio
+    ]{images/roi_comparison_samples.png}
+    \caption{Visual comparison across 12 test samples showing the original
+    grayscale chest X-ray images (left), the Grad-CAM-based Saliency-Aware
+    Mapping (SAM) overlays (middle), and the region-of-interest (ROI) overlap
+    between the ground-truth bounding boxes (green) and the saliency-derived
+    regions (red) (right).}
+    \label{fig:roi_visual_comparison}
+\end{figure}
+
+\begin{table}[H]
+    \centering
+    \caption{ROI metric comparison between the Grad-CAM-based SAM prototype
+    and the ground-truth bounding boxes. Results are reported as mean values.}
+    \label{tab:roi_metrics}
+    \small
+    \begin{tabular}{@{}lc@{}}
+        \toprule
+        \textbf{Metric} &
+        \textbf{Grad-CAM-based SAM} \\
+        \midrule
+        IoU & $\mathbf{0.1369}$ \\
+        Recall & $\mathbf{0.5946}$ \\
+        Localization Error (pixels) & $\mathbf{231}$ \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+\subsection{Image Classification Using a Pretrained Model Results}
+Figure~\ref{fig:class_visual_comparison} compares TorchXRayVision’s frozen NIH-pretrained DenseNet121 across grayscale, Viridis, and SAM inputs. The model was applied without additional training, and its 18 outputs were aligned by label name to the 14 project classes. Since it expects a single grayscale channel, the colored representations were converted to grayscale luminance before inference.
+At a probability threshold of 0.5, the pretrained model’s classification metrics are summarized in TableTable~\ref{tab:class_matric}. SAM achieved higher macro recall and ROC-AUC than Viridis (0.813 vs. 0.677 and 0.792 vs. 0.760, respectively). Viridis had slightly higher macro precision and F1 (0.140 vs. 0.131 and 0.215 vs. 0.211). The results therefore show a metric trade-off: SAM was stronger on recall and ROC-AUC, while Viridis was marginally stronger on precision and F1.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[
+        width=\linewidth,
+        height=0.72\textheight,
+        keepaspectratio
+    ]{images/class_comparison_metrics.png}
+    \caption{Downstream classification comparison using the frozen
+    TorchXRayVision NIH-pretrained DenseNet121 model
+    (\texttt{densenet121-res224-nih}) across the original grayscale
+    (\texttt{gray}), fixed-LUT Viridis (\texttt{viridis}), and Grad-CAM-based
+    Saliency-Aware Mapping (\texttt{saliency}) test representations. Left:
+    macro-averaged test precision, recall, F1-score computed at
+    a classification threshold of $0.5$, and ROC-AUC . Right: per-class test ROC-AUC across
+    the 14 NIH ChestX-ray14 pathology labels.}
+    \label{fig:class_visual_comparison}
+\end{figure}
+
+\begin{table}[H]
+    \centering
+    \caption{Macro-averaged test metrics for the frozen TorchXRayVision NIH-pretrained DenseNet121 (\texttt{densenet121-res224-nih}) across input representations. Precision, recall, and F1 use a probability threshold of $0.5$; ROC-AUC and average precision (AP) are computed from prediction scores and are threshold-independent. Colored inputs were converted to single-channel luminance before inference, and model outputs were aligned by label name to the 14 target classes.}
+    \label{tab:class_matric}
+    \small
+    \begin{tabular}{@{}lccccc@{}}
+        \toprule
+        \textbf{Input} &
+        \textbf{Precision} &
+        \textbf{Recall} &
+        \textbf{F1} &
+        \textbf{ROC-AUC} &
+        \textbf{AP} \\
+        \midrule
+        Grayscale & 0.134 & \textbf{0.823} & \textbf{0.217} & \textbf{0.804} & \textbf{0.247} \\
+        Viridis & \textbf{0.140} & 0.677 & 0.215 & 0.760 & 0.194 \\
+        Saliency-guided (SAM) & 0.131 & 0.813 & 0.211 & 0.792 & 0.236 \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+\FloatBarrier
 \subsection{Ablation Studies}
 \label{sec:ablation}
-\todo{At least one ablation isolating the effect of your main design choice. Table or
-plot required, not just prose.}
+To examine the effect of saliency guidance, we compare fixed Viridis (saliency off) with the proposed saliency-guided mapping, SAM (saliency on). Both conditions use the same test images and Viridis intensity mapping; SAM additionally applies spatially varying Grad-CAM weights. Table~\ref{tab:intrinsic_metric} summarizes the intrinsic metric comparison. SAM retained lightness ordering close to the fixed baseline, but had less uniform color steps, fewer distinguishable intensity-bin pairs, and larger adjacent-bin color jumps. This indicates that adding spatial saliency emphasis involves a trade-off with intrinsic color-map consistency.
 
 \section{Discussion \& Limitations}
 \label{sec:discussion}
-\todo{What worked, what didn't, and why (to the best of your understanding). Be
-explicit about limitations -- scope, dataset size, compute budget, anything that would
-change if this were scaled up. A paper that honestly analyzes its limitations is
-graded higher than one that overclaims.}
+The intrinsic results show that adding spatial saliency weighting changes the perceptual behavior of the Viridis mapping. Fixed Viridis had lower variation in adjacent color steps than SAM (uniformity CV $0.1656 \pm 0.0143$ versus $0.4023 \pm 0.2015$), and all measured intensity-bin pairs met the discriminability threshold for Viridis, compared with $94.23\% \pm 4.93\%$ for SAM. Both methods retained nearly monotonic lightness ordering. This pattern is consistent with the mapping design: fixed Viridis assigns the same color to a given intensity, while SAM modifies that color according to spatial saliency. Consequently, pixels with the same intensity can receive different colors in SAM, increasing variation between color steps and reducing the consistency of intensity-level separation.\\
+
+The localization results indicate that the Grad-CAM mask overlaps some annotated regions but does not closely reproduce their boundaries. On the 880 images with bounding-box annotations, mean recall was 0.5946 and mean IoU was 0.1369; mean localization error was 231 pixels. Grad-CAM identifies image regions that contribute to a model prediction, rather than segmenting the full extent of a finding. Its lower-resolution activation map, the selected threshold of 0.15, and the approximate nature of bounding-box annotations may all contribute to the limited overlap. These measurements therefore evaluate correspondence with the available boxes, not diagnostic accuracy. \\
+
+In the frozen DenseNet121 comparison, SAM had higher macro recall and ROC-AUC than Viridis (0.813 versus 0.677 and 0.792 versus 0.760), while Viridis had slightly higher macro precision and F1 (0.140 versus 0.131 and 0.215 versus 0.211). Grayscale had the highest ROC-AUC (0.804) and AP (0.247); SAM's AP was 0.236, compared with 0.194 for Viridis. Higher recall for SAM indicates that it produced more positive predictions at the selected threshold, but its lower precision and F1 show that this did not yield an overall improvement in thresholded classification performance. Because the colored inputs were converted to grayscale luminance, this experiment compares the luminance patterns created by the mappings, not the effect of giving the classifier RGB color. In addition, TorchXRayVision's DenseNet121 was pretrained on NIH ChestX-ray14, the dataset used for this test split. The results may therefore reflect prior exposure to these images and should be interpreted as descriptive responses of this pretrained model, not as an independent test of generalization or evidence that SAM is superior across models. \\
+
+This study has some limitations. It evaluates one dataset using one Grad-CAM layer and one saliency threshold, so the results may differ with other datasets or parameter choices. The NIH ChestX-ray14 disease labels were extracted from radiology reports using NLP and may contain labeling errors. Since disease classification is not the primary objective, we treat the supplied labels as given and focus on comparing the pseudo-color mappings rather than validating the labels. Bounding-box annotations are available for only 880 images, so the ROI localization results apply only to this subset and may not represent the full test set. The intrinsic color metrics also do not establish whether readers can interpret the maps more accurately. No human reader study or clinical evaluation was conducted; therefore, the results do not establish diagnostic benefit. Future work should test additional saliency thresholds and blend strengths, evaluate other datasets and classifiers, and conduct a structured reader study if participants are available. 
 
 \section{Conclusion}
 \label{sec:conclusion}
-\todo{2--4 sentences: what you built, what you found, what you would do next with more
-time/compute.}
+We implemented a Grad-CAM-guided pseudo-color mapping and compared it with fixed Viridis. The saliency blend largely preserved lightness ordering, but reduced intrinsic color-step uniformity and discriminability; its ROI overlap with annotated boxes was also limited. In a descriptive frozen-classifier comparison, SAM had higher recall and ROC-AUC than Viridis, but did not improve F1, and grayscale had the highest ROC-AUC overall. Future work should test alternative blend strengths and saliency thresholds, evaluate on data independent of model pretraining, and assess the maps with readers.
 
 \section*{Individual Contributions}
 \label{sec:contributions}
-\todo{One sentence per student stating their primary contributions, consistent with
-the peer-evaluation form submitted separately.}
+\begin{itemize}
+    \item \textbf{Student A:} Conducted dataset investigation, selection, splitting, and preprocessing, and implemented the fixed-LUT Viridis baseline pipeline and full gallery.
+    \item \textbf{Student B:} Reviewed content-aware mapping approaches and designed, implemented, and refined the CNN and Grad-CAM-based Saliency-Aware Mapping (SAM) algorithm and its final outputs.
+    \item \textbf{Student C:} Developed the evaluation framework and implemented the intrinsic colormap metrics, ROI localization evaluation, downstream-task classification evaluation, and result analysis.
+\end{itemize}
 
 \bibliographystyle{unsrtnat}
 \bibliography{references}
 
-\appendix
-\section{Additional Results}
-\label{sec:appendix}
-\todo{Optional: extra qualitative examples, full hyperparameter tables, or results
-that did not fit in the main body.}
+% \appendix
+% \section{Additional Results}
+% \label{sec:appendix}
+% \todo{Optional: extra qualitative examples, full hyperparameter tables, or results
+% that did not fit in the main body.}
 
 \end{document}
