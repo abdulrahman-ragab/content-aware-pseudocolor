@@ -1,311 +1,166 @@
-# content-aware-pseudocolor
+# Content-Aware Pseudocolor for Chest X-Ray Images
 
-## Application CLI: get `my_dataset`
+This project compares fixed Viridis pseudocoloring with a Grad-CAM-guided, content-aware coloring method on NIH ChestX-ray14 images. The workflow prepares a selected project cohort, creates patient-separated train/validation/test CSVs, generates method outputs, and evaluates color quality and localization.
 
-The CLI prepares `data\my_dataset` from one of two explicitly chosen sources.
-Run from the repository root:
-
-```powershell
-# Option 1: download the prepared my_dataset.zip shared on Google Drive ("Anyone with the link")
-.\.venv\Scripts\python.exe src\main.py dataset prepare --source drive --drive-url "<Drive share link or file ID>"
-
-# Option 2: download the full NIH dataset from Kaggle and build my_dataset from it
-.\.venv\Scripts\python.exe src\main.py dataset prepare --source kaggle
-
-# Check an existing prepared dataset
-.\.venv\Scripts\python.exe src\main.py dataset validate
-```
-
-- The Drive link can instead be set once in the `MY_DATASET_DRIVE_URL` environment
-  variable. No Google login is needed. The ZIP is cached at
-  `data\dataset\my_dataset.zip` (`--archive` to change); an existing valid ZIP there
-  is reused without network access, so a manually downloaded copy also works.
-- The ZIP may hold the cohorts at its root or inside one `my_dataset\` folder. It is
-  extracted into a temporary staging folder, validated (required metadata CSVs,
-  every listed image present and no unlisted images, annotations matching
-  metadata, disjoint cohorts), and only then moved to `--output-dir`. An
-  `acquisition.json` records the Drive file ID and archive SHA-256.
-- The Kaggle route uses the existing pipeline described under *Dataset utilities*
-  and then applies the same validation.
-- If the output folder already exists, it is validated and reused, never
-  overwritten. A Drive failure never falls back to the much larger Kaggle download.
-
-The same workflow is available from Python through
-[`DatasetManager`](src/dataImport/dataset_manager.py):
-
-```python
-from src.dataImport.dataset_manager import DatasetManager
-
-manager = DatasetManager("drive", drive_url="<Drive share link or file ID>")  # or DatasetManager("kaggle")
-summary = manager.ensure()  # or the steps: manager.fetch(); manager.prepare(); manager.validate()
-# Use manager.create() instead to reject an already existing dataset.
-```
-
-The application code, including dataset preparation, is contained in `src`.
-When shipping `src` on its own, install its dependencies in the target environment:
-
-```powershell
-python -m pip install -r src\requirements.txt
-```
-
-Data and output directories are created
-alongside the shipped `src` folder by default; use CLI path options to override them.
-
-See the [main application architecture and implementation plan](docs/application-architecture.md)
-for the system diagrams and the phased integration of both methods.
-The saliency method additionally needs PyTorch and a trained checkpoint; see
-[Saliency method](#saliency-method).
-
-## Application CLI: run pseudocolor methods
-
-```powershell
-# Process a whole cohort (recursive PNG discovery)
-.\.venv\Scripts\python.exe src\main.py run --input data\my_dataset\one_per_patient\images --output-dir data\processed\runs\viridis --method viridis
-
-# Process one image, without comparison panels
-.\.venv\Scripts\python.exe src\main.py run --input data\my_dataset\bounding_box_images\images\00000032_037.png --output-dir data\processed\runs\one --gallery-size 0
-```
-
-Each image is decoded once by the shared preprocessing. Each method then applies
-its own preprocessing (Viridis: validation only, intensities unchanged), colors the
-image, and its result is checked to be native-resolution RGB. Images are processed
-in parallel by `--workers` threads (default: up to 8); only that many images are in
-memory at once, and the manifest keeps the sorted input order. On 880 real
-1024×1024 NIH images, 8 workers took 20.6 s versus 66.2 s with `--workers 1`.
-Methods that are not thread-safe declare `parallel_safe=False`; their method
-execution is serialized while image reading and writing can still use the worker pool.
-A method may instead serialize only its own unsafe step (saliency locks only Grad-CAM).
-
-The run folder must be new or empty and must not overlap the input:
+## Project layout
 
 ```text
-<output-dir>\
-  <method>\images\<source-relative-path>.png        primary result of every method
-  <method>\<name>\<source-relative-path>.png        extra named images (saliency: jet_overlay)
-  <method>\arrays\<source-relative-path>.npz        numeric arrays (saliency: float32 map)
-  <method>\comparisons\<source-relative-path>.png   first --gallery-size images (default 10)
-  manifest.json                                     written last, only on success
+src/
+  data_import/             # Build the project cohort and metadata CSV
+  preprocessing/           # Patient-aware train/validation/test splitting
+  shared_preprocessing/    # Common image discovery and grayscale decoding
+  methods/
+    baseline/              # Fixed Viridis mapping
+    saliency/              # ResNet50, Grad-CAM, and saliency coloring
+  visualization/           # Comparison visualization code
+  evaluation/              # Intrinsic, ROI, and cross-representation evaluation
+data/
+  source/                  # Downloaded/extracted NIH source data (not committed)
+  prepared/                # Selected images, annotations, project_images.csv, splits/
+results/                   # Method outputs and evaluation artifacts (not committed)
+models/checkpoints/        # Pretrained model checkpoints (not committed)
 ```
 
-Repeat `--method` to select more than one registered method in a run; each image
-is decoded once and passed to each selected method:
+## Setup
 
-```powershell
-.\.venv\Scripts\python.exe src\main.py run --input data\my_dataset\bounding_box_images\images --output-dir data\processed\runs\comparison --method viridis --method saliency
-```
-
-The manifest uses schema version 3 and records each method's settings and each
-image's output, extra named images, optional comparison, optional numeric-array
-archive, and method-specific details. Numeric arrays are stored losslessly as NPZ files.
-Library versions, worker count, elapsed time, and each image's size are recorded
-as well.
-A failed run stops pending images, exits with status 1, and leaves no manifest;
-choose a new output folder for the retry. New methods are registered in the
-`METHODS` table of [methods.py](src/methods.py). Method implementations are
-created only after their availability checks pass, so unavailable model
-dependencies and checkpoints fail before output creation.
-
-## Saliency method
-
-`--method saliency` explains the classifier's **top-predicted class** with Grad-CAM
-on the ResNet50 `layer3[-1]` block and writes two images for every input:
-
-- `saliency\images\`: **saliency-driven pseudocolor**. Each pixel is blended from
-  gray toward the fixed Viridis color of its own intensity:
-  `gray + w * (Viridis(gray) - gray)`, with
-  `w = clip((saliency - 0.15) / 0.85, 0, 1)`. Non-salient regions stay gray and
-  salient regions use the baseline colors, so intensity order is kept where color appears.
-- `saliency\jet_overlay\`: the Grad-CAM Jet heatmap over gray, with alpha
-  `0.65 * w` (the prototype's overlay, rendered natively with OpenCV).
-
-The numeric saliency map (float32, native H?W, range 0-1) is saved in
-`saliency\arrays\`. The predicted class, its probability, and all 14 class
-probabilities are recorded in the manifest; the gallery comparison shows the
-original, the Jet overlay, and the pseudocolor side by side.
-
-Model input follows training: PIL bilinear resize to 224?224, three-channel
-grayscale, ImageNet normalization. One forward and backward pass per image
-selects the top class and computes Grad-CAM, which is upsampled directly to the
-native size. Only the Grad-CAM step is serialized; coloring and PNG writing
-run in parallel. CUDA is used when available.
-
-```powershell
-# Optional dependencies (CPU build), then run with a trained checkpoint
-.\.venv\Scripts\python.exe -m pip install -r src\requirements-saliency.txt --extra-index-url https://download.pytorch.org/whl/cpu
-.\.venv\Scripts\python.exe src\main.py run --input data\my_dataset\bounding_box_images\images --output-dir data\processed\runs\saliency --method saliency --checkpoint src\saliency\results\checkpoints\best_resnet50.pth
-```
-
-`--checkpoint` defaults to `models\checkpoints\best_resnet50.pth`,
-the file written by `src\saliency\cnn_model.py`. The checkpoint is loaded with
-`torch.load(weights_only=True)` and must contain `model_state_dict` (and, if
-present, the same 14 `disease_classes`). Missing packages or a missing checkpoint
-fail before any output is created. Viridis-only runs never import PyTorch.
-
-The model, input transform, and Grad-CAM are shared with the training and demo
-scripts through [core.py](src/saliency/core.py); the coloring functions are in
-[mapping.py](src/saliency/mapping.py) and the application adapter in
-[runner.py](src/saliency/runner.py).
-
-## Shared preprocessing
-
-[`src/shared_preprocessing`](src/shared_preprocessing/preprocessing.py) supplies the
-common input preparation for pseudocolor methods:
-
-```python
-from pathlib import Path
-from src.shared_preprocessing import discover_pngs, read_grayscale
-
-for path in discover_pngs(Path("data/my_dataset/one_per_patient/images")):
-    grayscale = read_grayscale(path)  # Native-resolution H x W uint8 array.
-```
-
-`discover_pngs` accepts a single PNG or a directory, recursively finds PNGs
-(case-insensitive extension), and sorts by source-relative path. Missing inputs,
-unsupported single-file extensions, and directories without PNGs raise errors.
-`read_grayscale` preserves the original pixels using the decoding policy below.
-There is no resizing, denoising, contrast adjustment, or intensity normalization.
-CNN-specific transforms remain separate from this shared native-resolution input.
-
-The loader accepts native 8-bit grayscale PNGs and grayscale stored as RGB/RGBA,
-but only when all three color channels are identical and any alpha channel is
-fully opaque (255). It takes one identical channel without changing intensities
-and logs this decoding step. True-color, transparent, 16-bit, and corrupt images
-are rejected rather than silently converted. The run manifest records this policy.
-
-Some NIH PNGs have an inconsistent embedded ICC profile, which can cause a libpng
-warning. The loader works with decoded pixel values, not color-profile transforms;
-acceptance still requires the grayscale checks above. Original files are unchanged.
-
-## Fixed Viridis baseline
-
-[baseline.py](src/baseline/baseline.py) is the CPU-only Viridis method, run through
-`src\main.py run --method viridis`. It contains only pure image functions:
-
-- `prepare_viridis_input`: its method-specific preprocessing; validates a non-empty
-  2-D `uint8` image without changing intensities or size.
-- `colorize_viridis`: OpenCV's fixed 256-entry Viridis lookup table, returned as RGB.
-  A given 8-bit intensity always maps to the same color, independent of the image.
-- `apply_viridis`: validation plus coloring, for direct use.
-- `render_comparison`: a native-resolution original-versus-Viridis panel with a
-  labeled fixed 0-255 colorbar.
-
-The application handles file discovery, decoding, PNG writing, and manifests.
-
-Tests use temporary synthetic PNGs and cover grayscale RGB/RGBA decoding,
-transparency rejection, LUT consistency, comparison panels, file round trips,
-and serial and parallel runs:
-
-```powershell
-.\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py" -v
-```
-
-## Dataset utilities
-
-### One-command local setup
-
-After cloning the repository, create an environment and install dependencies:
+Use Python 3.11 or a compatible Python version. From the repository root:
 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m pip install -r src\requirements-saliency.txt
 ```
 
-Each colleague needs their own Kaggle credentials, configured outside the
-repository: use `KAGGLE_USERNAME` and `KAGGLE_KEY` environment variables or
-`kaggle.json` in the Kaggle configuration directory (normally
-`C:\Users\<username>\.kaggle` on Windows). The pinned Kaggle client also supports
-`KAGGLE_API_TOKEN`. Never share or commit credentials.
-
-Run from the repository root:
-
-```powershell
-.\.venv\Scripts\python.exe dataset_local_build.py
-```
-
-This calls the three reusable modules in order:
-
-1. `download_dataset()` downloads `nih-chest-xrays/data/3`, showing Kaggle's
-   download progress, or reuses the existing local ZIP without authentication.
-2. `extract_archive()` extracts or verifies cached files with byte-level progress.
-3. `build_dataset()` copies the disjoint cohorts with image-count progress.
-
-The resulting layout is:
+Place the already downloaded NIH dataset in `data/source`. It should contain `Data_Entry_2017.csv`, `BBox_List_2017.csv`, and the `images_*/images` folders. Put the trained Grad-CAM classifier checkpoint at:
 
 ```text
-data/
-  dataset/nih_chest_xray/
-    data.zip
-    extracted/
-  my_dataset/
-    manifest.json
-    bounding_box_images/
-      images/
-      metadata/   # filtered Data_Entry_2017.csv, BBox_List_2017.csv, README.txt
-    one_per_patient/
-      images/
-      metadata/   # filtered Data_Entry_2017.csv, README.txt
+models/checkpoints/best_resnet50.pth
 ```
 
-For the inspected NIH release, expect 880 bounding-box images (984 annotation
-rows), 30,747 earliest non-box images, and zero image overlap: 31,627 unique images.
-The 58 patients without non-box images appear only in the bounding-box cohort.
-Patients can still occur in both folders; train/validation/test assignment must
-group by Patient ID across both.
+Checkpoints and datasets are excluded from Git because of their size and/or licensing. Obtain them separately and follow the NIH dataset terms.
 
-The selection is deterministic: exclude every box-annotated image, then select
-the lowest integer `Follow-up #` per patient, breaking ties by `Image Index`.
-The generated manifest records the selection rule and actual counts.
-Missing required files or malformed metadata fail explicitly.
+## 1. Build the prepared project dataset
 
-New downloads are pinned to dataset version 3. A pre-existing ZIP is assumed to
-come from that same release; it is checked for readable ZIP metadata and required
-CSVs, then its member CRCs are verified during extraction. Invalid cached archives
-are reported, not silently replaced. Failed downloads do not publish partial ZIPs;
-retrying a failed new download starts again.
-
-The entry point refuses an existing custom output before starting any expensive
-work; choose a different `--output-dir` to build again. It accepts `--archive`
-and `--extracted-dir` too. Archive and extracted files are retained, so allow
-roughly 105 GB free on a fresh machine for the ZIP, extraction, and selected
-copies, plus filesystem overhead. No large dataset is included in Git.
-
-### Running stages separately
-
-The modules expose callable functions without starting downloads or builds on
-import, and retain their individual command-line interfaces:
+The builder selects every box-annotated image. For patients with no box image, it selects one non-box image using the existing rule: lowest integer `Follow-up #`, then `Image Index` as the tie-breaker. It copies selected images and writes source metadata, a box flag, relative image path, and serialized box annotations to `data/prepared/project_images.csv`.
 
 ```powershell
-.\.venv\Scripts\python.exe -m src.dataImport.dataset_download
-.\.venv\Scripts\python.exe -m src.dataImport.dataset_extract
-.\.venv\Scripts\python.exe -m src.dataImport.dataset_build
+.\.venv\Scripts\python.exe src\data_import\dataset_build.py --source-dir data\source --output-dir data\prepared
 ```
 
-The downloaded archive is expected at
-`data/dataset/nih_chest_xray/data.zip`. Extract it with a byte-level progress bar:
+Prepared files include:
+
+```text
+data/prepared/
+  project_images.csv
+  bounding_box_images/images/
+  bounding_box_images/metadata/BBox_List_2017.csv
+  one_per_patient/images/
+  one_per_patient/metadata/Data_Entry_2017.csv
+```
+
+The builder does not overwrite its generated outputs. Move or rename existing generated cohort outputs before rebuilding.
+
+## 2. Create train, validation, and test splits
+
+The split script reads `project_images.csv`, parses `is_bounding_box` as a boolean, and writes `train.csv`, `val.csv`, and `test.csv` under `data/prepared/splits`. The intended test policy prioritizes box images and fills to the configured test fraction with non-box images. Patient separation is checked across splits.
 
 ```powershell
-.\.venv\Scripts\python.exe -m src.dataImport.dataset_extract
+.\.venv\Scripts\python.exe src\preprocessing\split_dataset.py
 ```
 
-By default, files are extracted to
-`data/dataset/nih_chest_xray/extracted`. Choose another archive or destination
-with `--archive` and `--output-dir`. Existing files are reused only after their
-size and ZIP CRC are verified, so rerunning safely resumes an interrupted
-extraction. New files are written through temporary files and atomically moved
-into place. Unsafe paths and ZIP symlinks are rejected.
+Review the printed counts and integrity checks. If changing split settings or regenerating, move the previous split CSVs aside first if the script refuses to overwrite them.
 
-The full archive expands to approximately 45 GB, so ensure sufficient additional
-free disk space before extraction. `tqdm` provides the progress display.
+## 3. Generate baseline Viridis test outputs
 
-To prepare the project cohorts after extraction, run:
+The standalone baseline runner reads `data/prepared/splits/test.csv` and writes an output with the original filename for every test image:
 
 ```powershell
-.\.venv\Scripts\python.exe -m src.dataImport.dataset_build
+.\.venv\Scripts\python.exe src\methods\baseline\baseline.py
 ```
 
-The default output is `data/my_dataset/`, with `bounding_box_images/` and
-`one_per_patient/`, each containing `images/` and `metadata/`. Cohorts are
-disjoint by filename. The one-per-patient cohort selects the earliest
-non-bounding-box image (lowest `Follow-up #`, then filename); patients with no
-eligible image are recorded and omitted. Use `--source-dir` or `--output-dir`
-to select different paths. The builder refuses to overwrite an existing output.
+Output: `results/baseline/test/`.
+
+## 4. Generate saliency test outputs
+
+This step uses the existing trained checkpoint; it does not train the model. It processes every row of `test.csv`, saving content-aware pseudocolor images, Jet overlays, and numeric saliency maps:
+
+```powershell
+.\.venv\Scripts\python.exe src\methods\saliency\run_saliencyColoring.py
+```
+
+Outputs:
+
+```text
+results/saliency/test/
+  images/       # Saliency-guided Viridis coloring; use for color-quality comparison
+  jet_overlay/  # Grad-CAM attention visualization
+  arrays/       # Continuous saliency maps (.npy)
+```
+
+## 5. Evaluate outputs
+
+### Intrinsic color-mapping metrics
+
+Compares baseline and saliency-colored outputs with their original test images. It reports perceptual uniformity, discriminability, luminance ordering, and smoothness, with per-image CSVs and figures.
+
+```powershell
+.\.venv\Scripts\python.exe src\evaluation\intrinsicEvaluation.py
+```
+
+Output: `results/evaluation/intrinsic/`.
+
+### Bounding-box ROI localization
+
+Compares thresholded continuous saliency maps with NIH box annotations for box-annotated test images. It reports IoU, precision, recall, and localization error and saves sample figures.
+
+```powershell
+.\.venv\Scripts\python.exe src\evaluation\roi_localization.py
+```
+
+Output: `results/evaluation/roi_localization/`.
+
+### Grayscale-trained classifier cross-representation experiment
+
+The separate experiment script trains and validates on grayscale train/validation data, then evaluates the same model on grayscale, Viridis RGB, and saliency RGB test images. Color representations are kept RGB during testing.
+
+```powershell
+.\.venv\Scripts\python.exe src\evaluation\cross_representation_classifier.py
+```
+
+Output: `results/evaluation/cross_representation/test_metrics.csv` and checkpoint `models/checkpoints/grayscale_experiment.pth`.
+
+## Methods and results
+
+### Methods
+
+The project first selects every NIH image with a bounding-box annotation. For patients without a box-annotated image, it adds one non-box image using the lowest follow-up number, with image filename as the tie-breaker. The resulting cohort index is `data/prepared/project_images.csv`. Splits are made by patient to avoid placing a patient's images in multiple partitions; box images are prioritized for the test partition, with non-box images used to reach the target test size.
+
+The **baseline** applies OpenCV's fixed 256-entry Viridis lookup table to each native-resolution grayscale intensity. The **saliency method** uses a pretrained ResNet50 multi-label classifier and Grad-CAM at `layer3[-1]`. Its continuous saliency map is normalized to [0, 1], then controls a blend from grayscale toward the Viridis color for that pixel's original intensity. A separate Jet overlay is saved to visualize the Grad-CAM map; it is not the saliency pseudocolor output used in intrinsic color comparison.
+
+The evaluation has three parts. Intrinsic color metrics compare grayscale-to-color behavior of Viridis and saliency pseudocolor outputs. ROI localization thresholds continuous saliency maps and compares predicted regions with NIH box annotations. The cross-representation experiment trains and validates a classifier on grayscale images, then tests the same checkpoint on grayscale, Viridis RGB, and saliency RGB representations.
+
+### Intrinsic color-mapping results
+
+On the current test set, Viridis has lower mean uniformity CV (**0.166**) than saliency coloring (**0.402**), indicating more consistent perceptual color steps across intensity bins. Viridis also has higher mean discriminability Delta E (**4.749** vs. **3.671**) and a higher percentage above the selected Delta E threshold (**100.0%** vs. **94.2%**). Mean luminance Spearman correlation remains close to 1 for both (**1.000** for Viridis; **0.99998** for saliency), and increasing-lightness steps are high (**100.0%** and **99.8%**, respectively). The saliency output has higher mean smoothness-change measures, consistent with more variable transitions across images. These metrics indicate that saliency coloring largely preserves intensity ordering, while fixed Viridis is more uniform and consistently discriminable.
+
+The box plots below show per-image distributions. Green triangles mark means, orange lines mark medians, and circles show outliers.
+
+| Uniformity | Discriminability | Luminance ordering | Smoothness |
+|---|---|---|---|
+| ![Uniformity CV](results/evaluation/intrinsic/metric_uniformity_CV.png) | ![Mean discriminability](results/evaluation/intrinsic/metric_discriminability_DeltaE_mean.png) | ![Luminance rank correlation](results/evaluation/intrinsic/metric_luminance_spearman_rho.png) | ![Mean smoothness change](results/evaluation/intrinsic/metric_smoothness_mean_DeltaE.png) |
+
+### Bounding-box localization results
+
+The current ROI evaluation reports mean IoU **0.137**, precision **0.168**, recall **0.595**, and centroid localization error **231 px**. This indicates that thresholded saliency regions cover some annotated box area, but also include considerable area outside the boxes and have limited overlap overall. Grad-CAM is derived from a disease classifier rather than trained as a box detector, so these scores measure agreement with the annotations, not detection performance from a localization-trained model. Threshold choice affects these metrics and should be reported with the results.
+
+![ROI localization examples: original image, Jet overlay, and ground-truth/predicted region overlap](results/evaluation/roi_localization/roi_comparison_samples.png)
+
+Full per-image and summary metric tables are in `results/evaluation/intrinsic/` and `results/evaluation/roi_localization/`.
+
+## Notes
+
+- Always use the same prepared test split and labels when comparing methods.
+- `images/` under saliency is the content-aware coloring output; `jet_overlay/` is a visualization of Grad-CAM attention.
+- The baseline and saliency output filenames retain the original image names so outputs can be matched by ID.
+- Evaluation metrics describe different properties. Intrinsic color metrics measure intensity-to-color behavior; ROI metrics assess spatial overlap with the available box annotations.
+- The saliency model is a disease classifier with Grad-CAM explanations, not a detector trained to reproduce box annotations. ROI localization scores should be interpreted accordingly.
